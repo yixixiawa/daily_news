@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置（深度加固）：
+  - 默认阻止所有明文流量，强制 HTTPS
+  - 注意：Dart 层（dio）的白名单校验与原生层配置是双重防线，
+    原生层无法做动态白名单，动态部分由 Dart 层 DomainSecurityService 实现。
+-->
+<network-security-config>
+    <!-- 全局禁用明文流量（仅允许 HTTPS） -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <!-- 仅信任系统 CA（自定义证书 Pinning 可在此扩展） -->
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

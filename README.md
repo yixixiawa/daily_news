@@ -1,0 +1,217 @@
+# 个性化早晨日报 App（Flutter）
+
+基于用户关键词的 AI 个性化新闻日报应用。用户预输入关键词 → AI 检索互联网信息 → 生成每日早报 → 用户反馈（更多/更少/星级评分）→ 动态调整关键词权重 → 持续个性化闭环。
+
+> **支持平台：Android / iOS（移动端）**。项目不打算适配桌面端，`windows/`
+> 平台目录已移除；如需临时在桌面预览，可用 `flutter create --platforms=windows .` 重新生成。
+>
+> 本项目为个人业余练手项目，无商业用途。
+
+## 技术栈
+
+| 层级    | 选型                                  |
+| ----- | ----------------------------------- |
+| 框架    | Flutter 3.x（Material 3，支持日/夜模式）     |
+| 状态管理  | Provider（ChangeNotifier 统一事件流）      |
+| 本地存储  | sqflite（SQLite）+ 保留天数可自定义（默认 30 天，可设永久保留） |
+| 网络请求  | Dio + 域名白名单拦截器                      |
+| AI 集成 | 第三方 OpenAI 兼容 API / MCP 网关（超时重试 + 离线兜底）    |
+| 本地通知  | flutter_local_notifications（每日定时推送 + 静默时段） |
+
+## 功能清单
+
+### 🔴 高优先级（核心体验必备）
+
+| 功能             | 说明                                          | 落地文件/组件                                                   |
+| -------------- | ------------------------------------------- | ----------------------------------------------------------- |
+| **加载状态与骨架屏**   | 日报生成 3-10 秒期间显示 Skeletonizer 骨架卡片，避免白屏      | `home_screen.dart` `_LoadingView`                           |
+| **生成失败降级方案**   | AI 调用失败时使用本地缓存的"昨日精选 + 近 3 天热门"生成回顾日报     | `ai_service.dart` `generateOfflineReport()`                 |
+| **内容去重机制**     | 按 `## ` 小节标题做 MD5 去重，避免多关键词导致重复内容              | `ai_service.dart` `_dedupeContent()`                        |
+| **日报生成进度条**    | 生成过程流式更新：准备 → 检索每个关键词 → 生成 → 解析去重 → 完成       | `ai_service.dart` `generateDailyReportStream()`             |
+| **关键词管理页面**    | 独立页面：关键词列表、权重进度条、权重调整、删除、智能推荐采纳          | `keyword_management_screen.dart`                            |
+| **推送开关与时段自定义** | 支持设置每日推送时段（起止时间），随时关闭推送                      | `preferences_service.dart` / `settings_screen.dart`         |
+| **日报分享功能**     | 一键分享日报文本；导出 Markdown / PDF 后调用系统分享                | `share_export_service.dart` + `report_card.dart`            |
+
+### 🟡 中优先级（增强个性化与粘性）
+
+| 功能          | 说明                                    | 落地文件/组件                                        |
+| ----------- | ------------------------------------- | ------------------------------------------------ |
+| **日报质量评分**  | 1-5 星评分，入库用于后续评估 Prompt 效果             | `report_ratings` 表 / `_RatingStars`             |
+| **关键词自动发现** | 基于历史日报关键词共现频率推荐"你可能也关注"            | `ai_service.dart` `suggestKeywords()`            |
+| **日报摘要朗读**  | TTS 朗读日报标题与摘要                            | `tts_service.dart` + `report_card.dart`          |
+| **多日报对比**   | 并列展示今日/昨日日报，标注关键词新增/消失/共同         | `report_compare_screen.dart`                     |
+| **数据导出**    | 导出 Markdown 文件或 PDF 文件                    | `share_export_service.dart`                      |
+| **多设备同步占位** | `daily_reports` 增加 `sync_status` 字段，预留云端同步 | `database_service.dart` v2 迁移                   |
+| **静默模式**    | 设置深夜等静默时段，通知自动顺延至静默结束后          | `notification_service.dart` / `settings_screen.dart` |
+
+### 🟢 低优先级（长期迭代亮点）
+
+| 功能         | 说明                                          | 落地文件/组件                                     |
+| ---------- | ------------------------------------------- | --------------------------------------------- |
+| **日报智能摘要** | 日报摘要置顶展示，作为日报卡片头部                         | `report_card.dart`                            |
+| **情绪分析**   | 本地情绪词典分析日报情绪倾向，显示 正面/中性/负面 标签         | `ai_service.dart` `analyzeSentiment()`        |
+| **历史日报搜索** | 按关键词搜索历史日报标题/摘要/正文/关键词；SQLite 支持 FTS5 时使用 trigram 全文索引（兼容中文子串），否则自动回退 LIKE | `database_service.dart` `searchReports()`     |
+| **周报自动生成** | 聚合最近 7 天日报生成本地周报，可分享/导出                | `weekly_report_screen.dart`                   |
+| **AI 对话模式** | 基于当前日报内容向 AI 提问（调用已配置的 LLM）            | `ai_chat_screen.dart`                         |
+
+### 🚀 智能缓存与预加载（本次新增）
+
+| 功能 | 说明 | 落地文件/组件 |
+| --- | --- | --- |
+| **智能缓存** | 相同输入（日期+关键词+模型）的日报解析结果本地缓存，秒出且省 Token；手动「重新生成」可强制刷新 | `ai_service.dart` 缓存读写 + `database_service.dart` `report_response_cache` 表（v4 迁移） |
+| **智能预加载** | 启动后 / WiFi 下自动提前生成今日日报并缓存，打开 App 即看；可配置仅 WiFi、可手动触发 | `app_state.dart` `_maybePreload()` + `preferences_service.dart` |
+| **缓存管理** | 设置页展示缓存条数、一键清除 | `settings_screen.dart` + `app_state.clearCache()` |
+
+### 🗄️ 存储与清理（本次新增）
+
+| 功能 | 说明 | 落地文件/组件 |
+| --- | --- | --- |
+| **保留时长自定义** | 预设 7 / 30 / 90 / 180 / 365 天 + 永久保留，也支持输入任意天数（1~3650）；改完立即按新策略清理 | `settings_screen.dart` `_pickRetentionDays()` + `preferences_service.dart` |
+| **立即清理** | 按当前策略立刻清理超期日报，**并同步清理对应日期的生成缓存**，反馈清理条数 | `app_state.purgeExpiredNow()` |
+| **存储用量展示** | 展示日报/反馈/缓存条数与数据库估算占用（KB/MB） | `database_service.getStorageStats()` + `models/storage_stats.dart` |
+| **收藏豁免** | 收藏的日报在任何保留策略下都不会被清理 | `database_service.purgeExpiredRecords()` |
+
+### 📰 阅读体验升级（本次新增）
+
+| 功能 | 说明 | 落地文件/组件 |
+| --- | --- | --- |
+| **新闻卡片化** | 把日报 Markdown 正文解析为结构化条目，每条一张卡片（分类 / 标题 / 要点 / 命中关键词），整卡可点 | `services/report_parser.dart` + `widgets/news_item_card.dart` + `models/news_item.dart` |
+| **新闻详情路由** | 卡片点击进入详情页：完整正文、来源链接（可复制后浏览器打开）、单条朗读、分享、就这条内容追问 AI | `screens/news_detail_screen.dart` |
+| **精简 / 详细切换** | 精简=一句话要点快速扫读；详细=要点卡片 + 完整正文。偏好持久化 | `preferences_service.dart` `ReportDetailLevel` + `home_screen.dart` + 设置页 |
+| **通用设置弹窗** | 首页右上角「快速设置」底部弹窗：详略、自动播报、重新生成、预加载、清缓存、白名单、日志 | `widgets/quick_settings_sheet.dart` |
+| **语音播报** | 卡片/详情页单条朗读、日报摘要朗读、生成后自动播报；本地合成不联网 | `services/tts_service.dart`（`speaking` 可被 UI 监听） |
+| **运行日志查看** | 应用内查看 `app_debug.log`（最近 500 行，最新在上），支持复制/清空，按 `[ERROR] [层]` 定位 | `screens/log_viewer_screen.dart` + `core/log.dart` `readLog/clearLog` |
+| **来源归属** | 每条新闻标注「来源 · 域名」，回答"这条内容是从哪个网站检索到的"：优先取条目内链接 → 正文「来源：xxx」标注 → 日报 `sources` 按序对应 | `report_parser.dart` `_resolveSource()` + 卡片/详情页展示 |
+| **标题与内容去重** | 标题取短语式小标题（加粗段/首个子句，≤24 字、不带句号），摘要取标题之后的具体内容；两者相同时 UI 只展示标题 | `report_parser.dart` `_extractTitle/_extractSummary` + `NewsItem.hasDistinctSummary` |
+| **主题明暗** | 默认跟随系统（ThemeMode.system），也可强制浅色/深色；偏好持久化 | `preferences_service.dart` `AppThemeMode` + `main.dart` `_AppShell` |
+
+### 🧠 域名白名单自动学习（本次新增）
+
+内置规则从 13 条扩充到 **78 条**（政府/监管、央媒、门户、财经、科技、国际媒体、
+通用参考），并实现从用户自己的日报中**自动学习**新域名：
+
+| 环节 | 做法 | 落地位置 |
+| --- | --- | --- |
+| 样本来源 | 每篇日报的 `sources` 与正文链接，即"AI 实际引用过的域名" | `WhitelistLearningService.learnFromReport()` |
+| 一票否决 | IP 直连、punycode、高风险顶级域（.tk/.ml/.xyz…）、与白名单域名形似（homoglyph）→ 直接标记 rejected，不再重复打扰 | `evaluate()` |
+| 加权打分 | 引用 ≥3 次 +3、可信 TLD +2、是已放行规则的子域 +2、结构规范 +1 | `evaluate()` |
+| 阈值决策 | 可信度 ≥ 4 且模式为 auto → 自动放行；否则一律进「待确认」由用户决定 | `autoApproveThreshold` |
+| 人工闭环 | 「数据与安全 → 域名安全白名单」顶部列出待确认建议，可单条/全部放行或忽略；忽略后不会被自动恢复 | `whitelist_screen.dart` + `AppState.approve/rejectLearnedDomain` |
+| 学习模式 | 关闭 / 仅提示确认（默认）/ 达阈值自动放行 | 设置页「域名规则自动学习」 |
+
+设计参考了业界动态白名单的做法（APWG 的统计学习白名单、WAF 的 URL 自学习：
+观察 → 去重 → 校验 → 打分 → 阈值决策 → 入库 → 人工确认）。
+受限于端侧无服务端，不使用外部威胁情报/流行度榜单，只用**本地统计信号**，
+因此任何自动放行都保留人工确认入口。
+
+> **关于云同步**：无服务端，多设备同步不可实现。日志与日报均只落在本机；
+> 「运行日志」页可导出文本自行发送。桌面 Widget、多语言支持同样暂未实现，已预留扩展接口。
+
+## 数据库迁移说明
+
+- **v1**：基础表（`user_keywords` / `daily_reports` / `user_feedback` / `domain_whitelist`）。
+- **v2**：个性化增强（`daily_reports.sync_status`、评分表、关键词推荐表）。
+- **v3**：FTS5 全文索引（运行时探测，trigram 分词；非静态迁移，由 `_setupFtsIfSupported()` 建虚拟表 + 触发器并保持同步）。
+  - 注意：`onCreate` 会逐级应用 v1→v3 全部建表脚本，避免高版本号全新安装时丢失基础表（此前存在该潜在缺陷，已修复）。
+  - 新增 `DatabaseService.resetDatabase()` 用于测试隔离 / "清空本地数据"。
+- **v4**：智能缓存表 `report_response_cache`（按缓存键存储日报解析结果，LRU 上限 60 条）。配合 `ai_service.dart` 的缓存命中快路径与 `app_state.dart` 的后台预加载，实现"相同输入秒出、省 Token"。
+- **v5**：域名白名单自动学习 —— `domain_whitelist` 增加 `source`（builtin/manual/learned）、`status`（active/pending/rejected）、`hit_count`、`trust_score`、`created_at`、`last_seen_at` 六列。
+  - 新列**只由 v5 的 ALTER 追加**，v1 建表语句保持原样 —— 否则全新安装时 `onCreate` 依次执行 v1..v5 会因 `duplicate column` 崩溃。
+  - 只有 `is_active=1 AND status='active'` 的规则参与放行判定，待确认/已拒绝不生效。
+  - 迁移 SQL 抽到 `lib/services/db_migrations.dart`（纯常量、无 Flutter 依赖），可用 `tool/verify_db_v5.dart` 离线回放验证"全新安装"与"v4→v5 升级"两条路径。
+
+### 历史保留策略（用户自定义）
+
+保留天数**不是**数据库 schema 的一部分，而是存于 `SharedPreferences`（key `retention_days`），
+因此无需任何数据库迁移：
+
+| 环节 | 位置 | 说明 |
+| ---- | ---- | ---- |
+| 持久化 | `preferences_service.dart` `getRetentionDays()` / `saveRetentionDays()` | 默认 30 天；`0` = 永久保留；其余 clamp 到 `1~3650` |
+| 清理执行 | `database_service.dart` `purgeExpiredRecords({int? retentionDays})` | 在**事务**中删除 `created_at < now - N 天` 且 **未收藏** 的日报；`0/负数` 直接跳过返回 0；不传参回退默认 30 天 |
+| 缓存清理 | `database_service.dart` `purgeExpiredCache({int? retentionDays})` | `report_date` 早于保留期的生成缓存一并删除（`yyyy-MM-dd` 字典序与时间序一致，可直接比较） |
+| 状态编排 | `app_state.dart` `loadRetention()` / `setRetentionDays()` / `purgeExpiredNow()` | 修改保留天数后**立即**按新策略清理并刷新历史列表；`bootstrap()` 启动时也会清理一次；清理整体 `try/catch` 兜底，异常不冒泡打断启动 |
+| 统计展示 | `database_service.dart` `getStorageStats()` | 设置页"存储与清理"展示条数明细与估算占用 |
+| 列表上限 | `app_state.dart` `loadHistory()` | 加载条数跟随保留天数（30~500），避免"永久保留"时单次查询过大 |
+
+收藏（`is_favorite = 1`）的日报**永远不会被清理**，与保留天数无关。
+
+#### ⚠️ 清理顺序约束（易踩坑）
+
+App 开启了 `PRAGMA foreign_keys = ON`，而 `user_feedback` / `report_ratings` 以外键引用
+`daily_reports(id)` 且**未声明 `ON DELETE CASCADE`**。因此必须**先删子表、再删父表**：
+
+```text
+查出超期且未收藏的日报 id
+  → 删除 report_ratings(user_feedback) 中 report_id IN (ids)   ← 子表先删
+  → 删除 daily_reports WHERE id IN (ids)                        ← 父表后删
+  → 兜底删除遗留孤儿子记录
+```
+
+若顺序颠倒，只要待清理的日报带过评分或反馈，SQLite 就会抛
+`FOREIGN KEY constraint failed`，而该清理在 `bootstrap()` 中执行，会直接导致启动异常。
+`test/retention_test.dart` 中有对应回归用例（构造带评分+反馈的过期日报）守住这条约束。
+
+#### FTS5 能力探测方式
+
+探测 FTS5 **不再使用 `PRAGMA compile_options` 推断**，而是直接尝试创建一张临时
+`fts5(trigram)` 虚表、成功后立即删除。原因：部分 SQLite 构建（或以运行时扩展方式加载
+FTS5 的情况）不会把 FTS5 列进 `compile_options`，据此判断会误判为"不支持"，
+把本可用的全文索引白白降级成 LIKE。
+
+## 项目结构
+
+```
+lib/
+├── main.dart
+├── models/              # DailyReport / UserKeyword / UserFeedback / DomainWhitelistEntry / LlmProvider / KeywordSuggestion
+├── providers/
+│   └── app_state.dart   # 全局状态：关键词、日报、生成进度、评分、推荐
+├── screens/             # Home / Onboarding / History / Settings / ApiKeySettings / KeywordManagement / ReportCompare / WeeklyReport / AiChat
+├── services/            # AI / Database / Notification / Preferences / Security / TTS / ShareExport / LLMClient / ApiKey
+└── widgets/             # ReportCard / FeedbackButtons / KeywordChipEditor
+```
+
+## 安全策略（双重防线）
+
+1. **Dart 层（动态）**：所有 Dio 请求经过 `DomainWhitelistInterceptor`，仅放行 SQLite 白名单表中的域名（后缀匹配 + `re:` 正则）。用户保存 API Key 时，服务商会自动登记到白名单。
+2. **防绕过检测**：拦截 IP 直连、非 80/443 端口、`user@host` 欺骗、punycode（`xn--`）域名、形似字符钓鱼（如 `g0v.cn` 伪装 `gov.cn`）。
+3. **API Key 安全**：密钥通过 `flutter_secure_storage` 写入系统密钥链 —— Android 使用 Keystore 加密的 `EncryptedSharedPreferences`（AES-256-GCM，主密钥由 Keystore 持有），iOS 使用 Keychain。不落 SQLite、不进日志。
+   - **为什么不是"哈希加密"**：哈希（如 SHA-256）是**不可逆单向摘要**，而第三方 API 鉴权要求提交**原始 Key**，只存哈希将无法调用任何服务商。因此这里的正确做法是"系统级可逆加密存储"，而非哈希。
+   - **指纹用途**：设置页展示的 `指纹 xxxxxxxx` 是密钥的 SHA-256 前 16 位，仅用于确认"是否还是同一个 Key"（换 Key 后指纹会变），不可反推密钥，也不参与鉴权。
+4. **原生层（静态）**：Android `network_security_config.xml` 全局禁用明文流量。
+5. **白名单可审查**：「设置 → 数据与安全 → 域名安全白名单」可查看每一条放行规则（域名后缀 / 正则、内置 / 手动 / 自动学习、状态、规则 id、引用次数、可信度），并支持搜索、新增放行、停用、删除，以及处理"学习建议"。
+6. **自动学习的边界**：学习只会**建议或放行"用户日报中真实出现过的域名"**，且始终保留人工确认入口；已拒绝的域名不会被自动恢复。可信度来源于本地统计信号，不查询任何外部服务。
+
+## 运行
+
+```bash
+flutter pub get
+flutter run          # 连接设备或模拟器
+flutter analyze      # 静态检查
+flutter test         # 单元测试
+```
+
+当本机 `flutter_tester` 无法启动（`Unable to connect to flutter_tester process`）
+导致 `flutter test` 跑不起来时，可用纯 Dart 脚本做降级验证 —— 它们不依赖 Flutter 引擎：
+
+```bash
+dart run tool/verify_parser.dart   # 日报正文 → 新闻条目的解析（标题/摘要/来源归属）
+dart run tool/verify_db_v5.dart    # 回放真实迁移 SQL：全新安装 + v4→v5 升级
+```
+
+> 若要使用 AI 生成日报：前往「设置 → 第三方 API Key」填入 DeepSeek / Kimi / 智谱等 OpenAI 兼容服务商的 Base URL、模型名与 API Key，然后点击「测试连接」验证即可。
+
+## 个性化闭环流程
+
+```
+预输入关键词 ──► AI 检索生成日报 ──► 用户阅读
+      ▲                              │
+      │                   👍更多 / 👎更少 / ⭐评分 / 📢朗读 / 🔗分享
+      │                              │
+      └────── 权重动态调整 ◄──── 反馈入库(SQLite)
+```
+
+- 反馈权重：`like +1 / dislike -1 / more +2 / less -2`，权重限制在 `[-10, 20]`
+- 权重高的关键词在生成日报时优先传给 AI
+- 历史页提供"本期关注焦点"复盘与关键词频率趋势条
