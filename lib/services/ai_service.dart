@@ -35,6 +35,7 @@ class ReportGenerationStep {
   final DailyReport? report;
   final bool isError;
   final String? errorMessage;
+
   /// 是否来自本地缓存（命中智能缓存秒出，未实际调用 LLM）
   final bool fromCache;
 
@@ -56,20 +57,22 @@ class AiService {
 
   /// 生成当日个性化日报（流式进度）
   ///
-  /// 顺序：准备 → 逐个关键词检索（N 步）→ 生成 → 解析去重 → 完成。
-  /// 命中白名单的已配服务商域名才允许访问。
-  /// 生成当日个性化日报（流式进度）
-  ///
-  /// 顺序：准备 →（智能缓存命中则直接秒出）→ 逐个关键词检索（N 步）→ 生成 → 解析去重 → 完成。
+  /// 顺序：准备 →（智能缓存命中则直接秒出）→ 生成 → 解析去重 → 完成。
   /// [forceRefresh] 为 true 时跳过缓存，强制重新调用 LLM 生成（"重新生成"用）。
   /// 命中白名单的已配服务商域名才允许访问。
+  ///
+  /// 已移除原先按关键词逐个等待 280ms 的模拟检索进度。当前关键词仍作为
+  /// 传统 Prompt 输入；P4 将把 AiService 重构为基于真实采集原始文章编译。
   Stream<ReportGenerationStep> generateDailyReportStream({
     required List<String> keywords,
     Map<String, int> feedbackContext = const {},
     bool forceRefresh = false,
   }) async* {
-    AppLog.enter(Layers.ai, 'generateDailyReportStream',
-        '关键词 ${keywords.length} · forceRefresh=$forceRefresh');
+    AppLog.enter(
+      Layers.ai,
+      'generateDailyReportStream',
+      '关键词 ${keywords.length} · forceRefresh=$forceRefresh',
+    );
     if (keywords.isEmpty) {
       AppLog.warn(Layers.ai, 'generateDailyReportStream 关键词为空');
       yield const ReportGenerationStep(
@@ -82,9 +85,13 @@ class AiService {
       return;
     }
 
-    final total = keywords.length + 3; // 准备 + 检索×N + 生成 + 解析
+    final total = 3; // 准备 + 生成 + 解析去重（无模拟检索步骤）
     var cur = 0;
-    yield ReportGenerationStep(stage: '正在准备生成环境…', current: ++cur, total: total);
+    yield ReportGenerationStep(
+      stage: '正在准备生成环境…',
+      current: ++cur,
+      total: total,
+    );
 
     final config = await ApiKeyService.instance.load();
     if (config == null || !config.hasKey) {
@@ -98,16 +105,14 @@ class AiService {
       );
       return;
     }
-    AppLog.info(Layers.ai,
-        '已加载配置：${config.provider.name} / ${config.model}');
+    AppLog.info(Layers.ai, '已加载配置：${config.provider.name} / ${config.model}');
 
     final today = _today();
     final cacheKey = _cacheKey(today, keywords, config.model);
 
     // 智能缓存：相同输入（日期+关键词+模型）直接命中本地缓存，秒出且省 Token
     if (!forceRefresh) {
-      final cached = await AppLog.trace(
-          Layers.db, 'getCachedReport', () async {
+      final cached = await AppLog.trace(Layers.db, 'getCachedReport', () async {
         return DatabaseService.instance.getCachedReport(cacheKey);
       }, detail: cacheKey.substring(0, 8));
       if (cached != null) {
@@ -123,18 +128,12 @@ class AiService {
       }
     }
 
-    // 检索阶段：每个关键词一步（未来可在此并行发起真实检索）
-    for (var i = 0; i < keywords.length; i++) {
-      yield ReportGenerationStep(
-        stage: '正在检索「${keywords[i]}」',
-        current: ++cur,
-        total: total,
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 280));
-    }
-
-    // 生成阶段
-    yield ReportGenerationStep(stage: '正在生成今日日报…', current: ++cur, total: total);
+    // 生成阶段（不伪造检索进度，也不在失败时编造新闻）
+    yield ReportGenerationStep(
+      stage: '正在生成今日日报…',
+      current: ++cur,
+      total: total,
+    );
     final prompt = _buildPrompt(today, keywords, feedbackContext);
 
     // 健壮性修复：LlmClient.complete 本身不会登记域名白名单，
@@ -188,7 +187,11 @@ class AiService {
     final report = _parseReport(raw, today, keywords);
     // 写入智能缓存：相同输入下次秒出（关键词或模型变化则视为新输入重新生成）
     await AppLog.trace(Layers.db, 'putCachedReport', () async {
-      await DatabaseService.instance.putCachedReport(cacheKey, report, config.model);
+      await DatabaseService.instance.putCachedReport(
+        cacheKey,
+        report,
+        config.model,
+      );
     });
     AppLog.exit(Layers.ai, 'generateDailyReportStream', '成功生成日报');
     yield ReportGenerationStep(
@@ -219,12 +222,17 @@ class AiService {
         if (e is DioException) {
           final status = e.response?.statusCode;
           // 4xx（429 除外）不重试
-          if (status != null && status >= 400 && status < 500 && status != 429) {
+          if (status != null &&
+              status >= 400 &&
+              status < 500 &&
+              status != 429) {
             rethrow;
           }
         }
         if (i < maxRetries - 1) {
-          await Future<void>.delayed(Duration(milliseconds: 500 * pow(2, i).toInt()));
+          await Future<void>.delayed(
+            Duration(milliseconds: 500 * pow(2, i).toInt()),
+          );
         }
       }
     }
@@ -232,26 +240,37 @@ class AiService {
   }
 
   String _buildPrompt(
-      String today, List<String> keywords, Map<String, int> feedback) {
+    String today,
+    List<String> keywords,
+    Map<String, int> feedback,
+  ) {
     final buf = StringBuffer()
       ..writeln('今天是 $today。请基于以下用户关注关键词，生成一份个性化"早晨日报"。')
       ..writeln('关键词（按兴趣权重降序）：${keywords.join('、')}');
     if (feedback.isNotEmpty) {
       final sorted = feedback.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
-      buf.writeln('用户近期互动热度（越高越感兴趣）：${sorted.take(8).map((e) => '${e.key}=${e.value}').join('、')}');
+      buf.writeln(
+        '用户近期互动热度（越高越感兴趣）：${sorted.take(8).map((e) => '${e.key}=${e.value}').join('、')}',
+      );
     }
     buf.writeln('');
     buf.writeln('要求：');
     buf.writeln('1. 只输出一个 JSON 对象，不要任何额外解释或 Markdown 代码块标记；');
-    buf.writeln('2. 结构：{"title":"标题","summary":"80字内摘要","content":"Markdown正文(用 ## 小标题分段)","sources":["来源或链接"],"keywords":["关键词"]}；');
+    buf.writeln(
+      '2. 结构：{"title":"标题","summary":"80字内摘要","content":"Markdown正文(用 ## 小标题分段)","sources":["来源或链接"],"keywords":["关键词"]}；',
+    );
     buf.writeln('3. 内容客观准确、条理清晰；不确定的事实不要编造，可写"暂无可靠来源"。');
     buf.writeln('4. 使用简体中文。');
     buf.writeln('5. content 中每条新闻必须写成一行，格式为：');
-    buf.writeln('   - **不超过 20 字的小标题**：80~150 字的具体内容，写清发生了什么、'
-        '涉及谁、影响是什么，末尾用「（来源：域名）」标注出处，例如「（来源：people.com.cn）」；');
-    buf.writeln('   小标题必须是"概括这件事的短语"，不要照抄内容首句，也不要以句号结尾；'
-        '内容部分不得与小标题重复。');
+    buf.writeln(
+      '   - **不超过 20 字的小标题**：80~150 字的具体内容，写清发生了什么、'
+      '涉及谁、影响是什么，末尾用「（来源：域名）」标注出处，例如「（来源：people.com.cn）」；',
+    );
+    buf.writeln(
+      '   小标题必须是"概括这件事的短语"，不要照抄内容首句，也不要以句号结尾；'
+      '内容部分不得与小标题重复。',
+    );
     buf.writeln('6. 每个 ## 小节下 2~4 条；sources 数组给出每条对应的完整链接或媒体名，顺序与正文条目一致。');
     return buf.toString();
   }
@@ -270,8 +289,7 @@ class AiService {
       content: content,
       summary: (map['summary'] as String?) ?? '',
       sources: List<String>.from(map['sources'] as List? ?? const []),
-      keywords:
-          List<String>.from(map['keywords'] as List? ?? keywords),
+      keywords: List<String>.from(map['keywords'] as List? ?? keywords),
     );
   }
 
@@ -311,8 +329,8 @@ class AiService {
       final heading = RegExp(r'^##\s+(.*)$', multiLine: true).firstMatch(block);
       final key = heading != null
           ? md5
-              .convert(utf8.encode(heading.group(1)!.trim().toLowerCase()))
-              .toString()
+                .convert(utf8.encode(heading.group(1)!.trim().toLowerCase()))
+                .toString()
           : 'body';
       if (seen.contains(key)) return; // 重复标题小节，丢弃
       seen.add(key);
@@ -336,15 +354,19 @@ class AiService {
     final today = _today();
     AppLog.enter(Layers.ai, 'generateOfflineReport');
     final recent = await AppLog.trace(
-        Layers.db, 'getReportHistory', () => db.getReportHistory(limit: 3),
-        detail: 'limit=3');
+      Layers.db,
+      'getReportHistory',
+      () => db.getReportHistory(limit: 3),
+      detail: 'limit=3',
+    );
     if (recent.isEmpty) {
       AppLog.exit(Layers.ai, 'generateOfflineReport', '无历史缓存');
       return DailyReport(
         reportDate: today,
         title: '$today 离线日报',
         summary: '当前处于离线状态，且暂无历史缓存。',
-        content: '## 离线提示\n\n当前无法连接网络，且本地没有历史日报缓存。\n\n'
+        content:
+            '## 离线提示\n\n当前无法连接网络，且本地没有历史日报缓存。\n\n'
             '请检查网络连接后下拉刷新，重新生成今日日报。',
       );
     }
@@ -367,7 +389,8 @@ class AiService {
       reportDate: today,
       title: '$today 离线回顾日报',
       summary: '离线模式：已为你聚合昨日精选与近 ${recent.length} 天热门关注。',
-      content: '## 昨日精选\n\n$yesterdayDigest\n\n'
+      content:
+          '## 昨日精选\n\n$yesterdayDigest\n\n'
           '## 今日要闻（基于你的关注）\n\n$hotBullets\n\n'
           '---\n\n> 以上为本地缓存回顾。联网后将生成实时个性化日报。',
       sources: last.sources,
@@ -379,13 +402,17 @@ class AiService {
   Future<List<KeywordSuggestion>> suggestKeywords() async {
     final db = DatabaseService.instance;
     AppLog.enter(Layers.ai, 'suggestKeywords');
-    final existing = (await AppLog.trace(Layers.db, 'getAllKeywords',
-            () => db.getAllKeywords()))
-        .map((k) => k.keyword)
-        .toSet();
+    final existing = (await AppLog.trace(
+      Layers.db,
+      'getAllKeywords',
+      () => db.getAllKeywords(),
+    )).map((k) => k.keyword).toSet();
     final history = await AppLog.trace(
-        Layers.db, 'getReportHistory', () => db.getReportHistory(limit: 20),
-        detail: 'limit=20');
+      Layers.db,
+      'getReportHistory',
+      () => db.getReportHistory(limit: 20),
+      detail: 'limit=20',
+    );
     if (history.isEmpty) {
       AppLog.exit(Layers.ai, 'suggestKeywords', '历史为空');
       return const [];
@@ -407,15 +434,18 @@ class AiService {
       }
     }
     final maxCo = cooccur.values.isEmpty ? 1 : cooccur.values.reduce(max);
-    final suggestions = cooccur.entries
-        .where((e) => e.value >= 2) // 至少共现 2 次才推荐
-        .map((e) => KeywordSuggestion(
-              keyword: e.key,
-              reason: '近期与你的关注常一起出现（共现 ${e.value} 次）',
-              score: (e.value / maxCo).clamp(0.0, 1.0),
-            ))
-        .toList()
-      ..sort((a, b) => b.score.compareTo(a.score));
+    final suggestions =
+        cooccur.entries
+            .where((e) => e.value >= 2) // 至少共现 2 次才推荐
+            .map(
+              (e) => KeywordSuggestion(
+                keyword: e.key,
+                reason: '近期与你的关注常一起出现（共现 ${e.value} 次）',
+                score: (e.value / maxCo).clamp(0.0, 1.0),
+              ),
+            )
+            .toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
     final result = suggestions.take(8).toList();
     AppLog.exit(Layers.ai, 'suggestKeywords', '推荐 ${result.length} 个');
     return result;
@@ -433,12 +463,44 @@ class AiService {
   /// 本地情绪分析（轻量词典法）：返回 正面 / 中性 / 负面 与得分（-1~1）
   SentimentResult analyzeSentiment(String text) {
     const positive = [
-      '增长', '上涨', '突破', '利好', '成功', '达成', '创新高', '复苏', '繁荣',
-      '合作', '共赢', '盈利', '改善', '胜利', '首发', '领先', '优秀', '利好',
+      '增长',
+      '上涨',
+      '突破',
+      '利好',
+      '成功',
+      '达成',
+      '创新高',
+      '复苏',
+      '繁荣',
+      '合作',
+      '共赢',
+      '盈利',
+      '改善',
+      '胜利',
+      '首发',
+      '领先',
+      '优秀',
+      '利好',
     ];
     const negative = [
-      '下跌', '暴跌', '下滑', '危机', '风险', '失败', '亏损', '冲突', '制裁',
-      '裁员', '衰退', '暴跌', '质疑', '下调', '推迟', '暂停', '事故', '死亡',
+      '下跌',
+      '暴跌',
+      '下滑',
+      '危机',
+      '风险',
+      '失败',
+      '亏损',
+      '冲突',
+      '制裁',
+      '裁员',
+      '衰退',
+      '暴跌',
+      '质疑',
+      '下调',
+      '推迟',
+      '暂停',
+      '事故',
+      '死亡',
     ];
     var score = 0;
     for (final w in positive) {
@@ -447,12 +509,16 @@ class AiService {
     for (final w in negative) {
       if (text.contains(w)) score--;
     }
-    final norm = score > 0 ? 1.0 : score < 0 ? -1.0 : 0.0;
+    final norm = score > 0
+        ? 1.0
+        : score < 0
+        ? -1.0
+        : 0.0;
     final label = score > 0
         ? '正面'
         : score < 0
-            ? '负面'
-            : '中性';
+        ? '负面'
+        : '中性';
     return SentimentResult(label: label, score: norm, hits: score.abs());
   }
 

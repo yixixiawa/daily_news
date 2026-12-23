@@ -43,6 +43,9 @@ dependencies:
   pdf: ^3.13.0
   crypto: ^3.0.7
   connectivity_plus: ^6.0.0
+  # 信息源采集：RSS/Atom/Sitemap XML 与网页 HTML 正文提取（P1）
+  xml: ^7.0.1
+  html: ^0.15.6
 
 dev_dependencies:
   flutter_test:

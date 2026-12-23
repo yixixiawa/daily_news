@@ -154,3 +154,94 @@ CREATE TABLE report_response_cache (
 --   ('gov.cn'), ('people.com.cn'), ('xinhuanet.com'), ('news.cn'),
 --   ('cctv.com'), ('chinadaily.com.cn'), ('cnr.cn'), ('news.qq.com'),
 --   ('sina.com.cn'), ('163.com'), ('sohu.com'), ('thepaper.cn'), ('caixin.com');
+
+-- =============================================================
+-- v6（P0）：用户信息源、多入口与独立订阅方案
+-- 运行时以 lib/services/db_migrations.dart 中的常量为准；此处供人工对照。
+-- 信息源注册表不是域名安全白名单，添加来源不会自动放行网络访问。
+-- =============================================================
+CREATE TABLE source_registry (
+  source_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  base_domain TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  source_type TEXT NOT NULL CHECK (source_type IN ('rss','atom','webpage','sitemap','mixed')),
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+CREATE INDEX idx_source_registry_domain ON source_registry(base_domain);
+
+CREATE TABLE source_endpoints (
+  endpoint_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  endpoint_url TEXT NOT NULL UNIQUE,
+  endpoint_type TEXT NOT NULL CHECK (endpoint_type IN ('rss','atom','webpage','sitemap')),
+  parser_type TEXT NOT NULL DEFAULT 'auto',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_checked_at DATETIME,
+  last_success_at DATETIME,
+  last_error TEXT,
+  FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_source_endpoints_source ON source_endpoints(source_id);
+
+CREATE TABLE subscription_profiles (
+  subscription_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  schedule TEXT NOT NULL DEFAULT 'manual',
+  config_version INTEGER NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE subscription_sources (
+  subscription_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (subscription_id, source_id),
+  FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE,
+  FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_subscription_sources_source ON subscription_sources(source_id);
+
+-- =============================================================
+-- v7（P1）：真实采集的原始文章与多来源关联
+-- 运行时以 lib/services/db_migrations.dart 中的常量为准；此处供人工对照。
+-- 原始文章与日报独立存储；content_hash 唯一，用于跨来源去重。
+-- =============================================================
+CREATE TABLE raw_articles (
+  article_id TEXT PRIMARY KEY,
+  canonical_url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  author TEXT,
+  published_at DATETIME,
+  fetched_at DATETIME NOT NULL,
+  content_hash TEXT NOT NULL UNIQUE,
+  language TEXT,
+  content_type TEXT NOT NULL DEFAULT 'article',
+  extraction_status TEXT NOT NULL DEFAULT 'success'
+    CHECK (extraction_status IN ('success','partial','failed')),
+  extraction_error TEXT
+);
+CREATE INDEX idx_raw_articles_published ON raw_articles(published_at);
+CREATE INDEX idx_raw_articles_fetched ON raw_articles(fetched_at);
+
+CREATE TABLE article_sources (
+  article_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  endpoint_id TEXT NOT NULL,
+  original_url TEXT NOT NULL,
+  first_seen_at DATETIME NOT NULL,
+  last_seen_at DATETIME NOT NULL,
+  PRIMARY KEY (article_id, source_id, endpoint_id),
+  FOREIGN KEY (article_id) REFERENCES raw_articles(article_id) ON DELETE CASCADE,
+  FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_id) REFERENCES source_endpoints(endpoint_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_article_sources_source ON article_sources(source_id);
+CREATE INDEX idx_article_sources_endpoint ON article_sources(endpoint_id);

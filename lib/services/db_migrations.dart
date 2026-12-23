@@ -1,4 +1,4 @@
-/// 数据库版本迁移脚本（v1 → v5）
+/// 数据库版本迁移脚本（v1 → v7）
 ///
 /// 独立成文件的原因：
 /// 1. 便于运维在 `db/migrations.sql` 之外对照查看；
@@ -99,7 +99,98 @@ const Map<int, List<String>> kMigrations = {
     '''ALTER TABLE domain_whitelist ADD COLUMN created_at DATETIME''',
     '''ALTER TABLE domain_whitelist ADD COLUMN last_seen_at DATETIME''',
   ],
+  // v6（P0）：用户信息源、多入口与独立订阅方案。
+  // 信息源注册表不是域名安全白名单；添加来源不会自动放行网络访问。
+  // 已发布的 v1-v5 脚本保持原样，v5 用户仅追加执行本组迁移。
+  6: [
+    '''
+    CREATE TABLE source_registry (
+      source_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      base_domain TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      source_type TEXT NOT NULL CHECK (source_type IN ('rss','atom','webpage','sitemap','mixed')),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
+    )''',
+    '''CREATE INDEX idx_source_registry_domain ON source_registry(base_domain)''',
+    '''
+    CREATE TABLE source_endpoints (
+      endpoint_id TEXT PRIMARY KEY,
+      source_id TEXT NOT NULL,
+      endpoint_url TEXT NOT NULL UNIQUE,
+      endpoint_type TEXT NOT NULL CHECK (endpoint_type IN ('rss','atom','webpage','sitemap')),
+      parser_type TEXT NOT NULL DEFAULT 'auto',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_checked_at DATETIME,
+      last_success_at DATETIME,
+      last_error TEXT,
+      FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_source_endpoints_source ON source_endpoints(source_id)''',
+    '''
+    CREATE TABLE subscription_profiles (
+      subscription_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      schedule TEXT NOT NULL DEFAULT 'manual',
+      config_version INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
+    )''',
+    '''
+    CREATE TABLE subscription_sources (
+      subscription_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      created_at DATETIME NOT NULL,
+      PRIMARY KEY (subscription_id, source_id),
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE,
+      FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_subscription_sources_source ON subscription_sources(source_id)''',
+  ],
+  // v7（P1）：真实采集得到的原始文章与多来源关联。
+  // 原始文章独立于日报存储；同一文章被多个信息源发现时只存一份正文，
+  // 通过 article_sources 保留全部来源关系。删除来源不会删除共享文章。
+  7: [
+    '''
+    CREATE TABLE raw_articles (
+      article_id TEXT PRIMARY KEY,
+      canonical_url TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      author TEXT,
+      published_at DATETIME,
+      fetched_at DATETIME NOT NULL,
+      content_hash TEXT NOT NULL UNIQUE,
+      language TEXT,
+      content_type TEXT NOT NULL DEFAULT 'article',
+      extraction_status TEXT NOT NULL DEFAULT 'success'
+        CHECK (extraction_status IN ('success','partial','failed')),
+      extraction_error TEXT
+    )''',
+    '''CREATE INDEX idx_raw_articles_published ON raw_articles(published_at)''',
+    '''CREATE INDEX idx_raw_articles_fetched ON raw_articles(fetched_at)''',
+    '''
+    CREATE TABLE article_sources (
+      article_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      endpoint_id TEXT NOT NULL,
+      original_url TEXT NOT NULL,
+      first_seen_at DATETIME NOT NULL,
+      last_seen_at DATETIME NOT NULL,
+      PRIMARY KEY (article_id, source_id, endpoint_id),
+      FOREIGN KEY (article_id) REFERENCES raw_articles(article_id) ON DELETE CASCADE,
+      FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE,
+      FOREIGN KEY (endpoint_id) REFERENCES source_endpoints(endpoint_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_article_sources_source ON article_sources(source_id)''',
+    '''CREATE INDEX idx_article_sources_endpoint ON article_sources(endpoint_id)''',
+  ],
 };
 
 /// 当前数据库版本（与 [kMigrations] 的最大键保持一致）
-const int kDbVersion = 5;
+const int kDbVersion = 7;

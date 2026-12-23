@@ -3,6 +3,9 @@ import 'package:provider/provider.dart';
 
 import 'core/log.dart';
 import 'providers/app_state.dart';
+import 'providers/collection_state.dart';
+import 'providers/source_state.dart';
+import 'providers/subscription_state.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'services/notification_service.dart';
@@ -26,8 +29,13 @@ class DailyNewsApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (_) => AppState()..bootstrap(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AppState()..bootstrap()),
+        ChangeNotifierProvider(create: (_) => SourceState()),
+        ChangeNotifierProvider(create: (_) => SubscriptionState()),
+        ChangeNotifierProvider(create: (_) => CollectionState()),
+      ],
       child: const _AppShell(),
     );
   }
@@ -42,8 +50,7 @@ class _AppShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mode =
-        AppThemeMode.toThemeMode(context.watch<AppState>().themeMode);
+    final mode = AppThemeMode.toThemeMode(context.watch<AppState>().themeMode);
     return MaterialApp(
       title: '个性化早晨日报',
       debugShowCheckedModeBanner: false,
@@ -76,9 +83,9 @@ ThemeData _buildTheme(Brightness brightness) {
     ),
     // 提高正文可读性
     textTheme: Typography.material2021().black.apply(
-          bodyColor: scheme.onSurface,
-          displayColor: scheme.onSurface,
-        ),
+      bodyColor: scheme.onSurface,
+      displayColor: scheme.onSurface,
+    ),
   );
 }
 
@@ -141,8 +148,10 @@ class _RootRedirectState extends State<_RootRedirect> {
     try {
       final enabled = await PreferencesService.instance.isPushEnabled();
       if (enabled) {
-        await NotificationService.instance
-            .scheduleDailyReport(hour: pushTime.hour, minute: pushTime.minute);
+        await NotificationService.instance.scheduleDailyReport(
+          hour: pushTime.hour,
+          minute: pushTime.minute,
+        );
       }
     } catch (e, st) {
       AppLog.fail(Layers.ui, 'RootRedirect·设置定时推送', e, st);
@@ -159,9 +168,7 @@ class _RootRedirectState extends State<_RootRedirect> {
   Widget build(BuildContext context) {
     final onboarded = _onboarded;
     if (onboarded == null) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (!onboarded) {
       return OnboardingScreen(onFinished: _completeOnboarding);

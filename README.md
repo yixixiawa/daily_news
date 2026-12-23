@@ -107,6 +107,36 @@
 > **关于云同步**：无服务端，多设备同步不可实现。日志与日报均只落在本机；
 > 「运行日志」页可导出文本自行发送。桌面 Widget、多语言支持同样暂未实现，已预留扩展接口。
 
+### 自定义信息源与订阅（整改 P0 / P1，已完成）
+
+入口：**设置 → 信息源与订阅**。
+
+- 信息源与域名安全白名单相互独立；添加来源只保存配置，不会自动放行网络访问。
+- 支持手动添加、路径初判、真实 HTTP 样本识别（RSS / Atom / 网页 / Sitemap）及识别失败后手动指定。
+- 一个来源可添加多个入口，入口独立启停、编辑、删除和测试连通性；检测记录最近检查、成功时间与错误。
+- 连通性检测只读取最多 64 KiB 样本、12 秒超时且不跟随重定向，不采集文章、不保存正文。
+- 订阅方案可组合多个来源，多个订阅可共享同一来源；删除订阅只删除关联，不删除来源。
+- 删除来源前展示入口数量及受影响订阅，确认后在事务中删除来源、入口和关联。
+
+实现位于 `models/source_*.dart`、`models/subscription_profile.dart`、
+`services/repositories/`、`services/discovery/`、`providers/source_state.dart`、
+`providers/subscription_state.dart` 及对应来源/订阅界面。
+
+### 📥 真实内容采集与原始文章存储（整改 P1，已完成）
+
+- 删除 `ai_service.dart` 中按关键词逐个等待 280ms 的虚假检索进度；现有 AI 日报仍按原关键词流程运行，
+  P4 将改为基于真实原始文章编译，当前不会凭空生成采集结果。
+- 统一采集接口 `Collector`：RSS / Atom（`RssCollector`）、网页正文（`WebpageCollector`）、
+  Sitemap 页面发现（`SitemapCollector`）；发现与正文提取是独立的受控步骤。
+- `HtmlCleaner` / `ArticleExtractor` / `ContentNormalizer` 负责清洗导航、广告、脚本，
+  标准化空白/日期，生成 SHA-256 内容指纹；正文提取失败保留明确状态与错误，绝不由 AI 补写。
+- 原始文章 `raw_articles` 与 `article_sources` 独立于日报存储：同一文章跨来源只存一份正文、
+  保留全部来源关系；采集时间和原始发布时间分开保存；写入在单事务内完成，网络失败不留部分数据。
+- 受限 HTTP 取数：仅 HTTP/HTTPS、结构安全校验、不跟随重定向、超时 15 秒、流式体积上限 2 MiB
+  （硬上限 4 MiB）；不携带 API Key / Cookie。信息源注册表与域名安全白名单继续完全独立。
+- 界面：信息源详情与入口卡片提供「立即采集」，信息源管理与详情页可独立查看/搜索原始文章。
+  P2 采集规则与资源预算尚未实现，当前服务层使用固定默认上限（单入口 20 篇）。
+
 ## 数据库迁移说明
 
 - **v1**：基础表（`user_keywords` / `daily_reports` / `user_feedback` / `domain_whitelist`）。
@@ -119,6 +149,9 @@
   - 新列**只由 v5 的 ALTER 追加**，v1 建表语句保持原样 —— 否则全新安装时 `onCreate` 依次执行 v1..v5 会因 `duplicate column` 崩溃。
   - 只有 `is_active=1 AND status='active'` 的规则参与放行判定，待确认/已拒绝不生效。
   - 迁移 SQL 抽到 `lib/services/db_migrations.dart`（纯常量、无 Flutter 依赖），可用 `tool/verify_db_v5.dart` 离线回放验证"全新安装"与"v4→v5 升级"两条路径。
+- **v6（P0）**：新增 `source_registry`、`source_endpoints`、`subscription_profiles`、`subscription_sources` 四张表及查询索引。入口 URL 唯一；共享来源关联使用复合主键；外键开启并配置级联删除。已发布的 v1-v5 脚本未修改。
+  - `test/db_migration_v6_test.dart` 使用真实 SQLite 回放 v5→v6 升级与全新安装，验证旧关键词、日报、白名单数据保留及表结构一致。
+- **v7（P1）**：新增 `raw_articles`（`content_hash` 唯一）与 `article_sources`（复合主键、外键级联）及查询索引。原始文章与日报独立；删除来源只移除关联，不删除共享文章。已发布的 v1-v6 脚本未修改。
 
 ### 历史保留策略（用户自定义）
 
@@ -164,11 +197,18 @@ FTS5 的情况）不会把 FTS5 列进 `compile_options`，据此判断会误判
 ```
 lib/
 ├── main.dart
-├── models/              # DailyReport / UserKeyword / UserFeedback / DomainWhitelistEntry / LlmProvider / KeywordSuggestion
+├── models/              # DailyReport / UserKeyword / UserFeedback / DomainWhitelistEntry / LlmProvider / KeywordSuggestion / Source* / SubscriptionProfile / RawArticle
 ├── providers/
-│   └── app_state.dart   # 全局状态：关键词、日报、生成进度、评分、推荐
-├── screens/             # Home / Onboarding / History / Settings / ApiKeySettings / KeywordManagement / ReportCompare / WeeklyReport / AiChat
+│   ├── app_state.dart              # 原关键词、日报、评分与推荐状态
+│   ├── source_state.dart           # P0 信息源状态
+│   ├── subscription_state.dart     # P0 订阅状态
+│   └── collection_state.dart       # P1 采集进度与原始文章查询状态
+├── screens/             # Home / Onboarding / History / Settings / SourceManagement / SourceDetail / SubscriptionManagement / RawArticles 等
 ├── services/            # AI / Database / Notification / Preferences / Security / TTS / ShareExport / LLMClient / ApiKey
+│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository
+│   ├── discovery/       # SourceDetector / EndpointInspector
+│   ├── collectors/      # P1 CollectorInterface / SafeContentFetcher / RssCollector / WebpageCollector / SitemapCollector / CollectionService
+│   └── extraction/      # P1 HtmlCleaner / ArticleExtractor / ContentNormalizer
 └── widgets/             # ReportCard / FeedbackButtons / KeywordChipEditor
 ```
 

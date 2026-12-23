@@ -97,8 +97,12 @@ class AppLog {
   static void exit(String layer, String method, [String? detail]) =>
       _emit('EXIT ', layer, '✔ $method${detail != null ? ' · $detail' : ''}');
 
-  static void fail(String layer, String method, Object error,
-      [StackTrace? stack]) {
+  static void fail(
+    String layer,
+    String method,
+    Object error, [
+    StackTrace? stack,
+  ]) {
     _emit('ERROR', layer, '✖ $method 失败 · $error');
     if (kDebugMode && stack != null) {
       const sep = '──────────── 堆栈 ────────────';
@@ -153,4 +157,7 @@ class Layers {
   static const tts = 'SVC·TTS';
   static const share = 'SVC·SHARE';
   static const net = 'NET';
+  static const collector = 'SVC·COLLECT';
+  static const extraction = 'SVC·EXTRACT';
+  static const article = 'SVC·ARTICLE';
 }
