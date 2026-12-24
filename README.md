@@ -163,6 +163,29 @@
 `natural_language_policy_parser.dart`）、`services/repositories/policy_repository.dart`、
 `services/repositories/budget_repository.dart` 与对应规则/预算界面。
 
+### 🗓️ 订阅方案与多信息源调度（整改 P3，已完成）
+
+入口：**设置 → 信息源与订阅 → 订阅操作 → 定时调度 / 立即执行**。
+
+- **订阅方案字段**（迁移 v9）：`SubscriptionProfile` 持久化 `collection_policy_ids`、`resource_budget_id`、
+  `editorial_template_id`；规则创建/删除与预算保存/删除会同步引用并递增 `config_version`。
+  从 v8 升级时回填已有规则与预算引用，v1-v8 迁移脚本保持不变。
+- **调度配置**（`subscription_schedules`）：支持手动、每日、每周（指定星期）与 `HH:mm` 执行时间，
+  网络条件可设为不限或仅 WiFi；可对整个订阅或单个来源独立配置，来源级调度暂停/恢复不影响其他来源与订阅。
+- **调度执行**（`SubscriptionScheduler`）：同一调度同一时间槽通过 SQLite 唯一索引原子占位，重复轮询不会重复执行；
+  同一订阅的自动/重试/手动任务串行加锁，不同订阅互不阻塞；失败任务默认 5 分钟后重试，最多 2 次；
+  手动执行会取消同范围待重试任务并覆盖当前时间槽，仅手动执行单个来源时不会覆盖整个订阅的调度。
+- **共享来源**：多套订阅复用同一信息源时共用同一份原始文章存储与来源关联，筛选规则与预算仍按订阅独立生效；
+  删除订阅只删除该订阅的关联、调度与执行记录，不删除共享来源。
+- **自动触发**：进入主界面后 `SchedulerHost` 每 30 秒检查到期任务，应用从后台恢复时立即补检；
+  无网络时跳过且不占用时间槽，仅 WiFi 调度在移动网络下跳过。当前为**应用内调度**，
+  应用被系统完全终止后的系统级后台唤醒不在 P3 范围内。
+- **界面**：订阅页新增「立即执行」「定时调度」；调度页展示各范围调度状态与最近执行记录（状态、新增文章数、重试次数与错误）。
+
+实现位于 `models/subscription_schedule.dart`、`models/scheduled_task_run.dart`、
+`services/repositories/schedule_repository.dart`、`services/scheduling/`（`subscription_scheduler.dart`、
+`scheduled_collection_runner.dart`）、`screens/subscription_schedule_screen.dart` 与 `widgets/scheduler_host.dart`。
+
 ## 数据库迁移说明
 
 - **v1**：基础表（`user_keywords` / `daily_reports` / `user_feedback` / `domain_whitelist`）。
@@ -181,6 +204,10 @@
 - **v8（P2）**：新增 `collection_policies`（规则）、`resource_budgets`（预算，按订阅唯一）与
   `budget_daily_usage`（按预算 + 日期 + 来源 + 入口记录的每日消耗台账，含文章、请求、输入/输出 Token、AI 调用与费用）。
   已发布的 v1-v7 脚本未修改。`test/db_migration_v8_test.dart` 使用真实 SQLite 回放 v7→v8 升级与全新安装。
+- **v9（P3）**：`subscription_profiles` 追加 `collection_policy_ids`、`resource_budget_id`、`editorial_template_id`
+  并回填已有规则/预算引用；新增 `subscription_schedules`（订阅/单来源独立调度，范围唯一索引）与
+  `scheduled_task_runs`（任务状态、重试时间、结果统计，`schedule_id + scheduled_slot` 非空唯一索引防止定时任务重复执行）。
+  已发布的 v1-v8 脚本未修改。`test/db_migration_v9_test.dart` 使用真实 SQLite 回放 v8→v9 升级与全新安装。
 
 ### 历史保留策略（用户自定义）
 
@@ -226,20 +253,21 @@ FTS5 的情况）不会把 FTS5 列进 `compile_options`，据此判断会误判
 ```
 lib/
 ├── main.dart
-├── models/              # DailyReport / ... / Source* / SubscriptionProfile / RawArticle / CollectionPolicy / ResourceBudget
+├── models/              # DailyReport / ... / Source* / SubscriptionProfile / SubscriptionSchedule / ScheduledTaskRun / RawArticle / CollectionPolicy / ResourceBudget
 ├── providers/
 │   ├── app_state.dart              # 原关键词、日报、评分与推荐状态
 │   ├── source_state.dart           # P0 信息源状态
 │   ├── subscription_state.dart     # P0 订阅状态
 │   └── collection_state.dart       # P1/P2 采集进度、预算快照与原始文章查询状态
-├── screens/             # Home / ... / SubscriptionManagement / RawArticles / CollectionPolicy / ResourceBudget 等
+├── screens/             # Home / ... / SubscriptionManagement / SubscriptionSchedule / RawArticles / CollectionPolicy / ResourceBudget 等
 ├── services/            # AI / Database / Notification / Preferences / Security / TTS / ShareExport / LLMClient / ApiKey
-│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository / PolicyRepository / BudgetRepository
+│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository / PolicyRepository / BudgetRepository / ScheduleRepository
+│   ├── scheduling/      # P3 SubscriptionScheduler / ScheduledCollectionRunner
 │   ├── discovery/       # SourceDetector / EndpointInspector
 │   ├── collectors/      # P1 CollectorInterface / SafeContentFetcher / RssCollector / WebpageCollector / SitemapCollector / CollectionService
 │   ├── policies/        # P2 ContentFilter / CollectionPolicyEngine / ResourceBudgetManager / NaturalLanguagePolicyParser
 │   └── extraction/      # P1 HtmlCleaner / ArticleExtractor / ContentNormalizer
-└── widgets/             # ReportCard / FeedbackButtons / KeywordChipEditor
+└── widgets/             # ReportCard / FeedbackButtons / KeywordChipEditor / SchedulerHost
 ```
 
 ## 安全策略（双重防线）

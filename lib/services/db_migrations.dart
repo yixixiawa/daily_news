@@ -1,4 +1,4 @@
-/// 数据库版本迁移脚本（v1 → v8）
+/// 数据库版本迁移脚本（v1 → v9）
 ///
 /// 独立成文件的原因：
 /// 1. 便于运维在 `db/migrations.sql` 之外对照查看；
@@ -267,7 +267,94 @@ const Map<int, List<String>> kMigrations = {
     )''',
     '''CREATE INDEX idx_budget_daily_usage_date ON budget_daily_usage(usage_date)''',
   ],
+  // v9（P3）：订阅方案扩展字段、独立调度配置与任务执行记录。
+  // 不修改已发布的 v1-v8 迁移；仅追加列与表。
+  9: [
+    '''ALTER TABLE subscription_profiles ADD COLUMN collection_policy_ids TEXT NOT NULL DEFAULT '[]' ''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN resource_budget_id TEXT''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN editorial_template_id TEXT''',
+    // 老用户回填：已有规则与预算统一写入方案引用字段，避免升级后出现空引用。
+    '''
+    UPDATE subscription_profiles
+    SET collection_policy_ids = (
+      SELECT '["' || group_concat(cp.policy_id, '","') || '"]'
+      FROM collection_policies cp
+      WHERE cp.subscription_id = subscription_profiles.subscription_id
+    )
+    WHERE EXISTS (
+      SELECT 1 FROM collection_policies cp
+      WHERE cp.subscription_id = subscription_profiles.subscription_id
+    )''',
+    '''
+    UPDATE subscription_profiles
+    SET resource_budget_id = (
+      SELECT rb.budget_id FROM resource_budgets rb
+      WHERE rb.subscription_id = subscription_profiles.subscription_id
+      ORDER BY rb.created_at ASC LIMIT 1
+    )
+    WHERE resource_budget_id IS NULL
+      AND EXISTS (
+        SELECT 1 FROM resource_budgets rb
+        WHERE rb.subscription_id = subscription_profiles.subscription_id
+      )''',
+    '''
+    CREATE TABLE subscription_schedules (
+      schedule_id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL,
+      source_id TEXT,
+      frequency TEXT NOT NULL DEFAULT 'manual'
+        CHECK (frequency IN ('manual','daily','weekly')),
+      minute_of_day INTEGER NOT NULL DEFAULT 480
+        CHECK (minute_of_day BETWEEN 0 AND 1439),
+      weekday INTEGER CHECK (weekday IS NULL OR (weekday BETWEEN 1 AND 7)),
+      network_requirement TEXT NOT NULL DEFAULT 'any'
+        CHECK (network_requirement IN ('any','wifi')),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE,
+      FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE
+    )''',
+    // source_id 为 NULL 表示整个订阅；使用表达式唯一索引避免 NULL 绕过唯一约束。
+    '''CREATE UNIQUE INDEX idx_subscription_schedules_scope
+       ON subscription_schedules(subscription_id, IFNULL(source_id, ''))''',
+    '''CREATE INDEX idx_subscription_schedules_subscription
+       ON subscription_schedules(subscription_id)''',
+    '''
+    CREATE TABLE scheduled_task_runs (
+      run_id TEXT PRIMARY KEY,
+      schedule_id TEXT,
+      subscription_id TEXT NOT NULL,
+      source_id TEXT,
+      trigger TEXT NOT NULL
+        CHECK (trigger IN ('scheduled','retry','manual','manual_override')),
+      scheduled_slot TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL
+        CHECK (status IN ('running','completed','partial_success','failed',
+          'cancelled','budget_exceeded','retry_pending','skipped')),
+      attempts INTEGER NOT NULL DEFAULT 1,
+      max_attempts INTEGER NOT NULL DEFAULT 2,
+      started_at DATETIME NOT NULL,
+      finished_at DATETIME,
+      next_retry_at DATETIME,
+      error TEXT,
+      articles_inserted INTEGER NOT NULL DEFAULT 0,
+      articles_updated INTEGER NOT NULL DEFAULT 0,
+      articles_filtered INTEGER NOT NULL DEFAULT 0,
+      requests_made INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (schedule_id) REFERENCES subscription_schedules(schedule_id) ON DELETE CASCADE,
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE
+    )''',
+    // 同一调度计划在同一时间槽只允许一条记录（含手动覆盖占位），保证定时任务不重复执行。
+    '''CREATE UNIQUE INDEX idx_scheduled_task_runs_slot
+       ON scheduled_task_runs(schedule_id, scheduled_slot)
+       WHERE scheduled_slot <> '' ''',
+    '''CREATE INDEX idx_scheduled_task_runs_retry
+       ON scheduled_task_runs(status, next_retry_at)''',
+    '''CREATE INDEX idx_scheduled_task_runs_subscription
+       ON scheduled_task_runs(subscription_id, started_at)''',
+  ],
 };
 
 /// 当前数据库版本（与 [kMigrations] 的最大键保持一致）
-const int kDbVersion = 8;
+const int kDbVersion = 9;

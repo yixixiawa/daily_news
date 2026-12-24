@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../core/log.dart';
@@ -43,6 +45,7 @@ class PolicyRepository {
           ...policy.toMap(),
           'policy_id': policy.policyId,
         });
+        await _linkPolicy(txn, policy.subscriptionId, policy.policyId);
       });
     }, detail: policy.policyId);
     return policy;
@@ -53,6 +56,13 @@ class PolicyRepository {
     await AppLog.trace(Layers.db, 'PolicyRepository.update', () async {
       await _db.transaction((txn) async {
         await _validateScope(txn, policy);
+        final oldRows = await txn.query(
+          'collection_policies',
+          columns: ['subscription_id'],
+          where: 'policy_id = ?',
+          whereArgs: [policy.policyId],
+          limit: 1,
+        );
         final changed = await txn.update(
           'collection_policies',
           policy.toMap(),
@@ -60,6 +70,14 @@ class PolicyRepository {
           whereArgs: [policy.policyId],
         );
         if (changed == 0) throw StateError('采集规则不存在或已被删除');
+        final oldSubscriptionId = oldRows.isEmpty
+            ? null
+            : oldRows.first['subscription_id'] as String?;
+        if (oldSubscriptionId != null &&
+            oldSubscriptionId != policy.subscriptionId) {
+          await _unlinkPolicy(txn, oldSubscriptionId, policy.policyId);
+          await _linkPolicy(txn, policy.subscriptionId, policy.policyId);
+        }
       });
     }, detail: policy.policyId);
   }
@@ -76,11 +94,102 @@ class PolicyRepository {
     );
   }
 
-  Future<int> delete(String policyId) => _db.delete(
-    'collection_policies',
-    where: 'policy_id = ?',
-    whereArgs: [policyId],
-  );
+  Future<int> delete(String policyId) async {
+    return _db.transaction((txn) async {
+      final rows = await txn.query(
+        'collection_policies',
+        columns: ['subscription_id'],
+        where: 'policy_id = ?',
+        whereArgs: [policyId],
+        limit: 1,
+      );
+      final removed = await txn.delete(
+        'collection_policies',
+        where: 'policy_id = ?',
+        whereArgs: [policyId],
+      );
+      if (removed > 0 && rows.isNotEmpty) {
+        await _unlinkPolicy(
+          txn,
+          rows.first['subscription_id'] as String,
+          policyId,
+        );
+      }
+      return removed;
+    });
+  }
+
+  /// 将规则 ID 同步进订阅方案的 collection_policy_ids 引用字段。
+  Future<void> _linkPolicy(
+    DatabaseExecutor txn,
+    String subscriptionId,
+    String policyId,
+  ) async {
+    final rows = await txn.query(
+      'subscription_profiles',
+      columns: ['collection_policy_ids'],
+      where: 'subscription_id = ?',
+      whereArgs: [subscriptionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final ids = _decodeIds(rows.first['collection_policy_ids']);
+    if (ids.contains(policyId)) return;
+    ids.add(policyId);
+    await _saveIds(txn, subscriptionId, ids);
+  }
+
+  Future<void> _unlinkPolicy(
+    DatabaseExecutor txn,
+    String subscriptionId,
+    String policyId,
+  ) async {
+    final rows = await txn.query(
+      'subscription_profiles',
+      columns: ['collection_policy_ids'],
+      where: 'subscription_id = ?',
+      whereArgs: [subscriptionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final ids = _decodeIds(rows.first['collection_policy_ids']);
+    if (!ids.remove(policyId)) return;
+    await _saveIds(txn, subscriptionId, ids);
+  }
+
+  Future<void> _saveIds(
+    DatabaseExecutor txn,
+    String subscriptionId,
+    List<String> ids,
+  ) async {
+    await txn.rawUpdate(
+      'UPDATE subscription_profiles '
+      'SET collection_policy_ids = ?, '
+      'config_version = config_version + 1, updated_at = ? '
+      'WHERE subscription_id = ?',
+      [
+        jsonEncode(ids),
+        DateTime.now().toUtc().toIso8601String(),
+        subscriptionId,
+      ],
+    );
+  }
+
+  static List<String> _decodeIds(Object? raw) {
+    if (raw is! String || raw.trim().isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [
+          for (final item in decoded)
+            if (item is String && item.trim().isNotEmpty) item,
+        ];
+      }
+    } on FormatException {
+      // 损坏字段按空引用处理，后续写入会恢复为合法 JSON。
+    }
+    return [];
+  }
 
   Future<void> _validateScope(
     DatabaseExecutor txn,

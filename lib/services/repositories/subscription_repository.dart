@@ -88,12 +88,20 @@ class SubscriptionRepository {
     required String name,
     String description = '',
     List<String> sourceIds = const [],
+    String schedule = 'manual',
+    List<String> collectionPolicyIds = const [],
+    String? resourceBudgetId,
+    String? editorialTemplateId,
   }) async {
     final now = DateTime.now();
     final profile = SubscriptionProfile(
       subscriptionId: newLocalId('sub'),
       name: name.trim(),
       description: description.trim(),
+      schedule: schedule,
+      collectionPolicyIds: collectionPolicyIds,
+      resourceBudgetId: resourceBudgetId,
+      editorialTemplateId: editorialTemplateId,
       createdAt: now,
       updatedAt: now,
     );

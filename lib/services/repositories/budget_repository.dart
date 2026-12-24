@@ -10,6 +10,11 @@ class BudgetRepository {
 
   final Database _db;
 
+  Future<List<ResourceBudget>> getAll() async {
+    final rows = await _db.query('resource_budgets', orderBy: 'created_at ASC');
+    return rows.map(ResourceBudget.fromMap).toList();
+  }
+
   Future<ResourceBudget?> getForSubscription(String subscriptionId) async {
     final rows = await _db.query(
       'resource_budgets',
@@ -74,14 +79,38 @@ class BudgetRepository {
           whereArgs: [budget.budgetId],
         );
       }
+      if (budget.subscriptionId != null) {
+        await _db.rawUpdate(
+          'UPDATE subscription_profiles '
+          'SET resource_budget_id = ?, '
+          'config_version = config_version + 1, updated_at = ? '
+          'WHERE subscription_id = ?',
+          [
+            budget.budgetId,
+            DateTime.now().toUtc().toIso8601String(),
+            budget.subscriptionId,
+          ],
+        );
+      }
     }, detail: budget.budgetId);
   }
 
-  Future<int> delete(String budgetId) => _db.delete(
-    'resource_budgets',
-    where: 'budget_id = ?',
-    whereArgs: [budgetId],
-  );
+  Future<int> delete(String budgetId) async {
+    return _db.transaction((txn) async {
+      await txn.rawUpdate(
+        'UPDATE subscription_profiles '
+        'SET resource_budget_id = NULL, '
+        'config_version = config_version + 1, updated_at = ? '
+        'WHERE resource_budget_id = ?',
+        [DateTime.now().toUtc().toIso8601String(), budgetId],
+      );
+      return txn.delete(
+        'resource_budgets',
+        where: 'budget_id = ?',
+        whereArgs: [budgetId],
+      );
+    });
+  }
 
   /// 读取某预算在某日的累计消耗（不存在时返回零值 map）
   Future<Map<String, Object?>> getDailyUsage(

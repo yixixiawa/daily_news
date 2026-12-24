@@ -10,6 +10,7 @@ import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'services/notification_service.dart';
 import 'services/preferences_service.dart';
+import 'widgets/scheduler_host.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -173,6 +174,8 @@ class _RootRedirectState extends State<_RootRedirect> {
     if (!onboarded) {
       return OnboardingScreen(onFinished: _completeOnboarding);
     }
-    return HomeScreen(onResetOnboarding: _checkOnboarding);
+    return SchedulerHost(
+      child: HomeScreen(onResetOnboarding: _checkOnboarding),
+    );
   }
 }

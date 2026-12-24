@@ -2,25 +2,35 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/responsive.dart';
+import '../models/subscription_schedule.dart';
 import '../providers/source_state.dart';
 import '../providers/subscription_state.dart';
+import '../services/database_service.dart';
 import '../services/repositories/budget_repository.dart';
 import '../services/repositories/policy_repository.dart';
+import '../services/repositories/schedule_repository.dart';
 import '../services/repositories/subscription_repository.dart';
+import '../services/scheduling/scheduled_collection_runner.dart';
+import '../services/scheduling/subscription_scheduler.dart';
 import '../widgets/subscription_editor.dart';
 import 'collection_policy_screen.dart';
 import 'resource_budget_screen.dart';
+import 'subscription_schedule_screen.dart';
 
 class SubscriptionManagementScreen extends StatefulWidget {
   const SubscriptionManagementScreen({
     super.key,
     this.policyRepository,
     this.budgetRepository,
+    this.scheduleRepository,
+    this.scheduler,
   });
 
-  /// 测试或宿主可注入已打开的数据库 Repository；正常运行时由页面按需打开。
+  /// 测试或宿主可注入已打开的数据库 Repository / 调度器；正常运行时由页面按需打开。
   final PolicyRepository? policyRepository;
   final BudgetRepository? budgetRepository;
+  final ScheduleRepository? scheduleRepository;
+  final SubscriptionScheduler? scheduler;
 
   @override
   State<SubscriptionManagementScreen> createState() =>
@@ -78,6 +88,56 @@ class _SubscriptionManagementScreenState
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('保存失败：$e')));
+      }
+    }
+  }
+
+  Future<void> _openSchedule(SubscriptionWithSources subscription) async {
+    final repo =
+        widget.scheduleRepository ??
+        ScheduleRepository(await DatabaseService.instance.database);
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SubscriptionScheduleScreen(
+          subscriptionId: subscription.profile.subscriptionId,
+          subscriptionName: subscription.profile.name,
+          sources: subscription.sources,
+          repository: repo,
+        ),
+      ),
+    );
+    if (mounted) await context.read<SubscriptionState>().load();
+  }
+
+  Future<void> _runNow(SubscriptionWithSources subscription) async {
+    final state = context.read<SubscriptionState>();
+    if (state.mutating) return;
+    final scheduler =
+        widget.scheduler ??
+        createSubscriptionScheduler(await DatabaseService.instance.database);
+    if (!mounted) return;
+    try {
+      final run = await scheduler.runNow(subscription.profile.subscriptionId);
+      if (mounted) {
+        await context.read<SourceState>().load();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${subscription.profile.name} 手动执行：${run.status.label}，'
+              '新增 ${run.articlesInserted} 篇'
+              '${run.error == null ? '' : '；${run.error}'}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('执行失败：$e')));
       }
     }
   }
@@ -174,7 +234,8 @@ class _SubscriptionManagementScreenState
             child: ListTile(
               title: Text(profile.name),
               subtitle: Text(
-                '${subscription.sources.length} 个信息源 · ${profile.schedule == 'manual' ? '手动执行' : profile.schedule}\n'
+                '${subscription.sources.length} 个信息源 · '
+                '${ScheduleFrequency.from(profile.schedule).label}\n'
                 '${subscription.sources.map((s) => s.source.name).join('、')}',
               ),
               isThreeLine: true,
@@ -202,6 +263,10 @@ class _SubscriptionManagementScreenState
                     onSelected: (value) {
                       if (value == 'edit') {
                         _edit(subscription: subscription);
+                      } else if (value == 'run') {
+                        _runNow(subscription);
+                      } else if (value == 'schedule') {
+                        _openSchedule(subscription);
                       } else if (value == 'policy') {
                         Navigator.push(
                           context,
@@ -231,6 +296,8 @@ class _SubscriptionManagementScreenState
                     },
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: 'edit', child: Text('编辑')),
+                      PopupMenuItem(value: 'run', child: Text('立即执行')),
+                      PopupMenuItem(value: 'schedule', child: Text('定时调度')),
                       PopupMenuItem(value: 'policy', child: Text('采集规则')),
                       PopupMenuItem(value: 'budget', child: Text('资源预算')),
                       PopupMenuItem(value: 'delete', child: Text('删除')),
