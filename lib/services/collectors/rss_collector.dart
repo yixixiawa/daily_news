@@ -115,6 +115,8 @@ class RssCollector implements Collector {
               status = extracted.status;
               error = extracted.error;
             }
+          } on BudgetStopException {
+            rethrow;
           } catch (e) {
             failed++;
             AppLog.warn(Layers.collector, '原文抓取失败：$canonical · $e');
@@ -169,6 +171,8 @@ class RssCollector implements Collector {
             ? '订阅源条目均未能提取有效正文'
             : null,
       );
+    } on BudgetStopException {
+      rethrow;
     } catch (e, st) {
       AppLog.fail(
         Layers.collector,

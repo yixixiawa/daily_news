@@ -4,11 +4,23 @@ import 'package:provider/provider.dart';
 import '../core/responsive.dart';
 import '../providers/source_state.dart';
 import '../providers/subscription_state.dart';
+import '../services/repositories/budget_repository.dart';
+import '../services/repositories/policy_repository.dart';
 import '../services/repositories/subscription_repository.dart';
 import '../widgets/subscription_editor.dart';
+import 'collection_policy_screen.dart';
+import 'resource_budget_screen.dart';
 
 class SubscriptionManagementScreen extends StatefulWidget {
-  const SubscriptionManagementScreen({super.key});
+  const SubscriptionManagementScreen({
+    super.key,
+    this.policyRepository,
+    this.budgetRepository,
+  });
+
+  /// 测试或宿主可注入已打开的数据库 Repository；正常运行时由页面按需打开。
+  final PolicyRepository? policyRepository;
+  final BudgetRepository? budgetRepository;
 
   @override
   State<SubscriptionManagementScreen> createState() =>
@@ -187,11 +199,40 @@ class _SubscriptionManagementScreenState
                   ),
                   PopupMenuButton<String>(
                     tooltip: '订阅操作',
-                    onSelected: (value) => value == 'edit'
-                        ? _edit(subscription: subscription)
-                        : _delete(subscription),
+                    onSelected: (value) {
+                      if (value == 'edit') {
+                        _edit(subscription: subscription);
+                      } else if (value == 'policy') {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CollectionPolicyScreen(
+                              subscriptionId: profile.subscriptionId,
+                              subscriptionName: profile.name,
+                              sources: subscription.sources,
+                              repository: widget.policyRepository,
+                            ),
+                          ),
+                        );
+                      } else if (value == 'budget') {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ResourceBudgetScreen(
+                              subscriptionId: profile.subscriptionId,
+                              subscriptionName: profile.name,
+                              repository: widget.budgetRepository,
+                            ),
+                          ),
+                        );
+                      } else {
+                        _delete(subscription);
+                      }
+                    },
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: 'edit', child: Text('编辑')),
+                      PopupMenuItem(value: 'policy', child: Text('采集规则')),
+                      PopupMenuItem(value: 'budget', child: Text('资源预算')),
                       PopupMenuItem(value: 'delete', child: Text('删除')),
                     ],
                   ),

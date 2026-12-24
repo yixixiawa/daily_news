@@ -135,7 +135,33 @@
 - 受限 HTTP 取数：仅 HTTP/HTTPS、结构安全校验、不跟随重定向、超时 15 秒、流式体积上限 2 MiB
   （硬上限 4 MiB）；不携带 API Key / Cookie。信息源注册表与域名安全白名单继续完全独立。
 - 界面：信息源详情与入口卡片提供「立即采集」，信息源管理与详情页可独立查看/搜索原始文章。
-  P2 采集规则与资源预算尚未实现，当前服务层使用固定默认上限（单入口 20 篇）。
+  当前未配置 P2 规则与预算时，服务层沿用固定默认上限（单入口 20 篇）。
+
+### 🎯 自定义采集规则与资源预算（整改 P2，已完成）
+
+入口：**设置 → 信息源与订阅 → 订阅操作 → 采集规则 / 资源预算**。
+
+- **采集规则**（`CollectionPolicy`，迁移 v8 `collection_policies`）：按订阅/来源/入口配置，优先级为 入口 > 来源 > 订阅，
+  再按 `priority` 与更新时间选择；支持包含/排除关键词（AND / OR / NOT 排除）、
+  包含/排除正则、内容类型（新闻、技术文章、产品公告、Release、Issue、文档更新、研究报告等）、
+  语言、时间窗口（6 小时 / 24 小时 / 3 天 / 7 天 / 自定义范围）与最低相关度。
+- **自然语言规则**：本地确定性解析为**可编辑草稿**，必须由用户检查、修改并手动保存；
+  草稿会展示实际解析结果与提示，不会直接生效，也不会修改资源预算或安全限制。
+- **资源预算**（`ResourceBudget`，迁移 v8 `resource_budgets`）：按 A 单来源限制、B 全局采集限制、
+  C AI 编译限制、D 最终日报限制四组独立配置。采集数量、AI 输入/输出 Token、最终输出条数互不混用。
+- **预算执行**（`ResourceBudgetManager`）：任务启动时生成不可变快照 `BudgetSnapshot`，
+  后续修改预算只影响新任务；请求数、下载字节、文章数、AI Token/调用/费用逐项校验并即时写入
+  `budget_daily_usage` 台账；并发任务在同一预算上串行加锁，失败不丢已消耗记录；
+  `stop` 到达上限立即停止，`truncate` 按规则相关度与时间优先保留内容，`warn` 仅提示、不能绕过硬上限。
+- **独立限制**：采集 100 条、AI 输入 32000 Token、最终输出 15 条是三个独立上限；
+  达到限制后 Collector 抛出 `BudgetStopException`，不再发起超额请求。
+- **界面展示**：采集任务结束显示计划量、实际量、剩余量与停止原因；资源预算页显示今日执行情况
+  （计划 / 实际 / 剩余）并支持每日费用预算与重复事件合并开关。
+
+实现位于 `models/collection_policy.dart`、`models/resource_budget.dart`、
+`services/policies/`（`content_filter.dart`、`collection_policy_engine.dart`、`resource_budget_manager.dart`、
+`natural_language_policy_parser.dart`）、`services/repositories/policy_repository.dart`、
+`services/repositories/budget_repository.dart` 与对应规则/预算界面。
 
 ## 数据库迁移说明
 
@@ -152,6 +178,9 @@
 - **v6（P0）**：新增 `source_registry`、`source_endpoints`、`subscription_profiles`、`subscription_sources` 四张表及查询索引。入口 URL 唯一；共享来源关联使用复合主键；外键开启并配置级联删除。已发布的 v1-v5 脚本未修改。
   - `test/db_migration_v6_test.dart` 使用真实 SQLite 回放 v5→v6 升级与全新安装，验证旧关键词、日报、白名单数据保留及表结构一致。
 - **v7（P1）**：新增 `raw_articles`（`content_hash` 唯一）与 `article_sources`（复合主键、外键级联）及查询索引。原始文章与日报独立；删除来源只移除关联，不删除共享文章。已发布的 v1-v6 脚本未修改。
+- **v8（P2）**：新增 `collection_policies`（规则）、`resource_budgets`（预算，按订阅唯一）与
+  `budget_daily_usage`（按预算 + 日期 + 来源 + 入口记录的每日消耗台账，含文章、请求、输入/输出 Token、AI 调用与费用）。
+  已发布的 v1-v7 脚本未修改。`test/db_migration_v8_test.dart` 使用真实 SQLite 回放 v7→v8 升级与全新安装。
 
 ### 历史保留策略（用户自定义）
 
@@ -197,17 +226,18 @@ FTS5 的情况）不会把 FTS5 列进 `compile_options`，据此判断会误判
 ```
 lib/
 ├── main.dart
-├── models/              # DailyReport / UserKeyword / UserFeedback / DomainWhitelistEntry / LlmProvider / KeywordSuggestion / Source* / SubscriptionProfile / RawArticle
+├── models/              # DailyReport / ... / Source* / SubscriptionProfile / RawArticle / CollectionPolicy / ResourceBudget
 ├── providers/
 │   ├── app_state.dart              # 原关键词、日报、评分与推荐状态
 │   ├── source_state.dart           # P0 信息源状态
 │   ├── subscription_state.dart     # P0 订阅状态
-│   └── collection_state.dart       # P1 采集进度与原始文章查询状态
-├── screens/             # Home / Onboarding / History / Settings / SourceManagement / SourceDetail / SubscriptionManagement / RawArticles 等
+│   └── collection_state.dart       # P1/P2 采集进度、预算快照与原始文章查询状态
+├── screens/             # Home / ... / SubscriptionManagement / RawArticles / CollectionPolicy / ResourceBudget 等
 ├── services/            # AI / Database / Notification / Preferences / Security / TTS / ShareExport / LLMClient / ApiKey
-│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository
+│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository / PolicyRepository / BudgetRepository
 │   ├── discovery/       # SourceDetector / EndpointInspector
 │   ├── collectors/      # P1 CollectorInterface / SafeContentFetcher / RssCollector / WebpageCollector / SitemapCollector / CollectionService
+│   ├── policies/        # P2 ContentFilter / CollectionPolicyEngine / ResourceBudgetManager / NaturalLanguagePolicyParser
 │   └── extraction/      # P1 HtmlCleaner / ArticleExtractor / ContentNormalizer
 └── widgets/             # ReportCard / FeedbackButtons / KeywordChipEditor
 ```

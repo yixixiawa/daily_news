@@ -19,6 +19,15 @@ class CollectionFetchException implements Exception {
   String toString() => message;
 }
 
+/// 资源预算触发的停止信号。Collector 必须向上抛出，不得将其降级为单篇失败。
+class BudgetStopException implements Exception {
+  const BudgetStopException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// 一次受控 HTTP 下载的载荷（已限制大小）
 class HttpPayload {
   const HttpPayload({
@@ -160,6 +169,7 @@ class CollectorRequest {
     required this.endpoint,
     required this.sourceId,
     required this.fetcher,
+    this.subscriptionId,
     this.maxItems = 20,
     this.maxBodyBytes = SafeContentFetcher.defaultMaxBytes,
     this.timeout = SafeContentFetcher.defaultTimeout,
@@ -167,6 +177,7 @@ class CollectorRequest {
 
   final SourceEndpoint endpoint;
   final String sourceId;
+  final String? subscriptionId;
   final ContentFetcher fetcher;
 
   /// 单次采集最多处理的文章/页面数（业务服务层强制执行）
@@ -197,6 +208,7 @@ class CollectedArticle {
     this.publishedAt,
     this.language,
     this.contentType = 'article',
+    this.priority = 0,
     this.extractionStatus = ExtractionStatus.success,
     this.extractionError,
   });
@@ -211,6 +223,9 @@ class CollectedArticle {
   final DateTime fetchedAt;
   final String? language;
   final String contentType;
+
+  /// 仅用于本次任务的预算截断排序（例如规则相关度），不落库。
+  final double priority;
   final ExtractionStatus extractionStatus;
   final String? extractionError;
 
@@ -219,6 +234,23 @@ class CollectedArticle {
     title: title,
     content: content,
   );
+
+  CollectedArticle copyWith({String? contentType, double? priority}) =>
+      CollectedArticle(
+        originalUrl: originalUrl,
+        canonicalUrl: canonicalUrl,
+        title: title,
+        content: content,
+        summary: summary,
+        author: author,
+        publishedAt: publishedAt,
+        fetchedAt: fetchedAt,
+        language: language,
+        contentType: contentType ?? this.contentType,
+        priority: priority ?? this.priority,
+        extractionStatus: extractionStatus,
+        extractionError: extractionError,
+      );
 
   RawArticle toRawArticle() => RawArticle(
     canonicalUrl: canonicalUrl,

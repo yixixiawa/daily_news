@@ -62,6 +62,8 @@ class WebpageCollector implements Collector {
         bytesDownloaded: payload.bytes.length,
         error: extracted.error,
       );
+    } on BudgetStopException {
+      rethrow;
     } catch (e, st) {
       AppLog.fail(Layers.collector, 'WebpageCollector.collect ($url)', e, st);
       return CollectionOutcome(

@@ -136,7 +136,11 @@ class SourceDetailScreen extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            _TaskBudgetSummary(
+              result: context.watch<CollectionState?>()?.lastResult,
+            ),
+            const SizedBox(height: 12),
             const Text(
               '采集会读取真实入口内容并保存原始文章；失败会记录明确原因，不会用 AI 补写正文。',
               style: TextStyle(fontSize: 12),
@@ -278,6 +282,66 @@ class SourceDetailScreen extends StatelessWidget {
   }
 }
 
+class _TaskBudgetSummary extends StatelessWidget {
+  const _TaskBudgetSummary({required this.result});
+
+  final CollectionRunResult? result;
+
+  @override
+  Widget build(BuildContext context) {
+    final snapshot = result?.budgetSnapshot;
+    final usage = result?.budgetUsage;
+    if (result == null || snapshot == null || usage == null) {
+      return const SizedBox.shrink();
+    }
+    final stopReason = result!.budgetStopReason ?? usage.stopReason;
+    final remainingArticles = snapshot.maxArticlesPerJob - usage.articles < 0
+        ? 0
+        : snapshot.maxArticlesPerJob - usage.articles;
+    final remainingRequests = snapshot.maxRequestsPerJob - usage.requests < 0
+        ? 0
+        : snapshot.maxRequestsPerJob - usage.requests;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '最近一次采集任务（计划量 / 实际量 / 剩余量）',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '任务文章：计划 ${snapshot.maxArticlesPerJob} 篇 · 实际 ${usage.articles} 篇 · '
+              '剩余 $remainingArticles 篇',
+            ),
+            Text(
+              '请求次数：计划 ${snapshot.maxRequestsPerJob} 次 · 实际 ${usage.requests} 次 · '
+              '剩余 $remainingRequests 次',
+            ),
+            Text(
+              '下载字节：计划 ${snapshot.maxDownloadBytesPerJob} B · 实际 ${usage.bytes} B · '
+              '剩余 ${(snapshot.maxDownloadBytesPerJob - usage.bytes) < 0 ? 0 : snapshot.maxDownloadBytesPerJob - usage.bytes} B',
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '停止原因：${stopReason ?? '无'}',
+              style: TextStyle(
+                color: stopReason == null
+                    ? null
+                    : Theme.of(context).colorScheme.error,
+              ),
+            ),
+            if (usage.warnings.isNotEmpty)
+              Text('提示：${usage.warnings.join('；')}'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _EndpointCard extends StatelessWidget {
   const _EndpointCard({required this.state, required this.endpoint});
 
@@ -383,7 +447,8 @@ class _EndpointCard extends StatelessWidget {
           SnackBar(
             content: Text(
               '${result.status.value}：新增 ${result.inserted} 篇，复用 ${result.linked - result.inserted} 次'
-              '${result.error == null ? '' : '；${result.error}'}',
+              '${result.error == null ? '' : '；${result.error}'}'
+              '${result.budgetStopReason == null ? '' : '；停止原因：${result.budgetStopReason}'}',
             ),
           ),
         );

@@ -84,6 +84,8 @@ class SitemapCollector implements Collector {
         bytesDownloaded: payload.bytes.length,
         error: all.length > limit ? '仅发现前 $limit 个页面（共 ${all.length} 个）' : null,
       );
+    } on BudgetStopException {
+      rethrow;
     } catch (e, st) {
       AppLog.fail(Layers.collector, 'SitemapCollector.collect ($url)', e, st);
       return CollectionOutcome(

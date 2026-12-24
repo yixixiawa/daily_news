@@ -245,3 +245,81 @@ CREATE TABLE article_sources (
 );
 CREATE INDEX idx_article_sources_source ON article_sources(source_id);
 CREATE INDEX idx_article_sources_endpoint ON article_sources(endpoint_id);
+
+-- =============================================================
+-- v8（P2）：自定义采集规则、资源预算与每日消耗台账
+-- 运行时以 lib/services/db_migrations.dart 中的常量为准；此处供人工对照。
+-- 采集数量、AI Token 数量与最终输出数量是三个独立限制。
+-- =============================================================
+CREATE TABLE collection_policies (
+  policy_id TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL,
+  source_id TEXT,
+  endpoint_id TEXT,
+  include_keywords TEXT NOT NULL DEFAULT '[]',
+  exclude_keywords TEXT NOT NULL DEFAULT '[]',
+  keyword_mode TEXT NOT NULL DEFAULT 'OR' CHECK (keyword_mode IN ('AND','OR')),
+  include_patterns TEXT NOT NULL DEFAULT '[]',
+  exclude_patterns TEXT NOT NULL DEFAULT '[]',
+  content_types TEXT NOT NULL DEFAULT '[]',
+  language TEXT,
+  time_window_hours INTEGER,
+  custom_since DATETIME,
+  custom_until DATETIME,
+  min_relevance REAL NOT NULL DEFAULT 0,
+  priority INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE,
+  FOREIGN KEY (source_id) REFERENCES source_registry(source_id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_id) REFERENCES source_endpoints(endpoint_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_collection_policies_subscription ON collection_policies(subscription_id);
+
+CREATE TABLE resource_budgets (
+  budget_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  subscription_id TEXT UNIQUE,
+  per_endpoint_max_articles INTEGER NOT NULL DEFAULT 20,
+  per_endpoint_daily_max_articles INTEGER NOT NULL DEFAULT 100,
+  per_source_daily_max_articles INTEGER NOT NULL DEFAULT 100,
+  max_requests_per_source INTEGER NOT NULL DEFAULT 10,
+  source_request_interval_seconds INTEGER NOT NULL DEFAULT 1,
+  max_articles_per_job INTEGER NOT NULL DEFAULT 50,
+  max_articles_per_day INTEGER NOT NULL DEFAULT 300,
+  max_requests_per_job INTEGER NOT NULL DEFAULT 30,
+  max_concurrency INTEGER NOT NULL DEFAULT 2,
+  max_article_bytes INTEGER NOT NULL DEFAULT 1048576,
+  max_download_bytes_per_job INTEGER NOT NULL DEFAULT 4194304,
+  max_input_tokens INTEGER NOT NULL DEFAULT 16000,
+  max_output_tokens INTEGER NOT NULL DEFAULT 2000,
+  max_daily_tokens INTEGER NOT NULL DEFAULT 80000,
+  max_daily_ai_calls INTEGER NOT NULL DEFAULT 20,
+  daily_cost_budget REAL,
+  max_output_items INTEGER NOT NULL DEFAULT 15,
+  max_items_per_category INTEGER NOT NULL DEFAULT 5,
+  max_items_per_source INTEGER NOT NULL DEFAULT 5,
+  min_relevance REAL NOT NULL DEFAULT 0,
+  merge_duplicate_events INTEGER NOT NULL DEFAULT 1,
+  over_limit_policy TEXT NOT NULL DEFAULT 'stop' CHECK (over_limit_policy IN ('stop','truncate','warn')),
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE
+);
+
+CREATE TABLE budget_daily_usage (
+  budget_id TEXT NOT NULL,
+  usage_date TEXT NOT NULL,
+  source_id TEXT NOT NULL DEFAULT '',
+  endpoint_id TEXT NOT NULL DEFAULT '',
+  articles_collected INTEGER NOT NULL DEFAULT 0,
+  requests_made INTEGER NOT NULL DEFAULT 0,
+  ai_input_tokens INTEGER NOT NULL DEFAULT 0,
+  ai_output_tokens INTEGER NOT NULL DEFAULT 0,
+  ai_calls INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (budget_id, usage_date, source_id, endpoint_id),
+  FOREIGN KEY (budget_id) REFERENCES resource_budgets(budget_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_budget_daily_usage_date ON budget_daily_usage(usage_date);
