@@ -100,7 +100,7 @@ void main() {
 
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(started, [first.taskId]);
-    expect(queue.cancel(second.taskId), isTrue);
+    expect(await queue.cancel(second.taskId), isTrue);
     release.complete();
     final r1 = await f1;
     final r2 = await f2;
@@ -161,23 +161,38 @@ void main() {
     expect((await repo.get(first.taskId))!.resultSummary['inserted'], 2);
     expect((await repo.get(first.taskId))!.status, TaskStatus.partialSuccess);
 
-    // 模拟重启遗留 running 任务
+    // 模拟重启遗留 running 任务：带订阅标识可安全重放，无订阅标识转需人工确认
     await repo.upsert(
       TaskRecord(
         taskId: 'stale_1',
         type: TaskType.subscriptionCollection,
         status: TaskStatus.running,
+        subscriptionId: 'sub_stale',
         createdAt: DateTime.now().toUtc(),
       ),
     );
-    final recovered = await TaskRecoveryService(repository: repo, queue: queue)
-        .recover();
-    expect(recovered, 1);
+    await repo.upsert(
+      TaskRecord(
+        taskId: 'stale_2',
+        type: TaskType.subscriptionCollection,
+        status: TaskStatus.running,
+        createdAt: DateTime.now().toUtc(),
+      ),
+    );
+    final recovered = await TaskRecoveryService(repository: repo).recover();
+    expect(recovered, 2);
     expect((await repo.get('stale_1'))!.status, TaskStatus.interrupted);
+    final stale2 = (await repo.get('stale_2'))!;
+    expect(stale2.status.persistenceValue, 'interrupted');
+    expect(
+      TaskRecoveryService(repository: repo).policyFor(stale2).action,
+      TaskRecoveryAction.needsReview,
+    );
 
     final commands = await TaskRecoveryService(repository: repo)
         .retryableCommands();
     expect(commands.map((c) => c.taskId), contains('stale_1'));
+    expect(commands.map((c) => c.taskId), isNot(contains('stale_2')));
   });
 
   test('错误分类与日志脱敏', () {

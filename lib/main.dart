@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'app/app_dependencies.dart';
 import 'core/log.dart';
 import 'providers/agent_task_state.dart';
 import 'providers/app_state.dart';
@@ -29,23 +30,37 @@ Future<void> main() async {
   // 初始化本地通知（内部有异常兜底，失败不阻断启动）
   await NotificationService.instance.initialize();
 
-  runApp(const DailyNewsApp());
+  // 应用级依赖组装：唯一 TaskQueue / TaskExecutor / TaskOrchestrator 实例
+  final dependencies = await AppDependencies.initialize();
+  runApp(DailyNewsApp(dependencies: dependencies));
 }
 
 class DailyNewsApp extends StatelessWidget {
-  const DailyNewsApp({super.key});
+  const DailyNewsApp({super.key, required this.dependencies});
+
+  final AppDependencies dependencies;
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        Provider<AppDependencies>.value(value: dependencies),
         ChangeNotifierProvider(create: (_) => AppState()..bootstrap()),
         ChangeNotifierProvider(create: (_) => SourceState()),
         ChangeNotifierProvider(create: (_) => SubscriptionState()),
-        ChangeNotifierProvider(create: (_) => CollectionState()),
+        ChangeNotifierProvider(
+          create: (_) => CollectionState(orchestrator: dependencies.orchestrator),
+        ),
         ChangeNotifierProvider(create: (_) => CategoryState()..load()),
         ChangeNotifierProvider(create: (_) => EditorialState()),
-        ChangeNotifierProvider(create: (_) => AgentTaskState()),
+        ChangeNotifierProvider(
+          create: (_) => AgentTaskState(
+            orchestrator: dependencies.orchestrator,
+            database: Future.value(dependencies.db),
+            recoveryCallback: dependencies.agentOrchestrator.recoverInterrupted,
+            onConfigUpdated: dependencies.agentOrchestrator.reconfigure,
+          ),
+        ),
         ChangeNotifierProvider(create: (_) => EventState()),
         ChangeNotifierProvider(create: (_) => ObservabilityState()),
         ChangeNotifierProvider(create: (_) => DataManagementState()),
@@ -189,6 +204,8 @@ class _RootRedirectState extends State<_RootRedirect> {
       return OnboardingScreen(onFinished: _completeOnboarding);
     }
     return SchedulerHost(
+      schedulerFactory: () async =>
+          context.read<AppDependencies>().bridge.scheduler,
       child: HomeScreen(onResetOnboarding: _checkOnboarding),
     );
   }

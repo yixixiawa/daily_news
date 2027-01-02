@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import '../../core/log.dart';
+import '../../core/task/task_cancellation.dart';
 import '../../models/raw_article.dart';
 import '../../models/resource_budget.dart';
 import '../../models/source_endpoint.dart';
@@ -456,7 +457,9 @@ class _BudgetedFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   }) async {
+    token?.throwIfCancelled();
     final remainingBytes = _manager.remainingDownloadBytes;
     if (remainingBytes <= 0) {
       throw BudgetStopException(
@@ -469,7 +472,13 @@ class _BudgetedFetcher implements ContentFetcher {
     }
     if (interval > Duration.zero && _lastRequest != null) {
       final wait = interval - DateTime.now().difference(_lastRequest!);
-      if (wait > Duration.zero) await Future<void>.delayed(wait);
+      if (wait > Duration.zero) {
+        if (token == null) {
+          await Future<void>.delayed(wait);
+        } else {
+          await token.delay(wait);
+        }
+      }
     }
     _lastRequest = DateTime.now();
     final payload = await _inner.fetch(
@@ -479,6 +488,7 @@ class _BudgetedFetcher implements ContentFetcher {
         remainingBytes,
       ),
       timeout: timeout,
+      token: token,
     );
     final bytesCheck = await _manager.reserveBytes(payload.bytes.length);
     if (!bytesCheck.allowed) {

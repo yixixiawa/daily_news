@@ -27,11 +27,13 @@ class DataManagementState extends ChangeNotifier {
   MaintenancePreview _preview = const MaintenancePreview();
   String? _status;
   Object? _error;
+  RestoreReport? _lastRestoreReport;
   int _retentionDays = 30;
 
   MaintenancePreview get preview => _preview;
   String? get status => _status;
   Object? get error => _error;
+  RestoreReport? get lastRestoreReport => _lastRestoreReport;
   int get retentionDays => _retentionDays;
 
   set retentionDays(int days) {
@@ -112,11 +114,20 @@ class DataManagementState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> restoreFromJson(String content) async {
+  /// 从 JSON 备份恢复；默认合并导入，完整恢复需显式指定 [RestoreMode.full]。
+  Future<RestoreReport> restoreFromJson(
+    String content, {
+    RestoreMode mode = RestoreMode.merge,
+  }) async {
     try {
-      await (await _service).importBackupJson(content);
-      _status = '备份恢复成功，外键校验通过';
+      final service = await _service;
+      final report = mode == RestoreMode.full
+          ? await service.fullRestore(content)
+          : await service.mergeImport(content);
+      _lastRestoreReport = report;
+      _status = report.summary;
       await refreshPreview();
+      return report;
     } catch (e, st) {
       AppLog.fail(Layers.state, 'DataManagementState.restoreFromJson', e, st);
       _error = e;

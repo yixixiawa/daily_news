@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
+import 'package:provider/provider.dart';
 
+import '../app/app_dependencies.dart';
 import '../core/log.dart';
 import '../models/subscription_schedule.dart';
-import '../services/database_service.dart';
-import '../services/scheduling/scheduled_collection_runner.dart';
 import '../services/scheduling/subscription_scheduler.dart';
 
 typedef SchedulerFactory = Future<SubscriptionScheduler> Function();
@@ -104,16 +104,17 @@ class _SchedulerHostState extends State<SchedulerHost>
   Future<void> _tick() async {
     if (_checking || _disposed) return;
     _checking = true;
+    // 在异步间隙前读取依赖，避免跨 async gap 使用 BuildContext；
+    // 生产路径复用 Composition Root 的调度器（已注入统一队列），
+    // 缺失注入时 fail-fast，不再自建无队列的直连调度器。
+    final factory = widget.schedulerFactory;
+    final defaultScheduler =
+        factory == null ? context.read<AppDependencies>().bridge.scheduler : null;
     try {
       final network =
           await (widget.networkProvider ?? defaultNetworkConditionProvider)();
       if (network == NetworkCondition.none) return;
-      final scheduler =
-          await widget.schedulerFactory?.call() ??
-          createSubscriptionScheduler(
-            await DatabaseService.instance.database,
-            clock: widget.clock,
-          );
+      final scheduler = factory != null ? await factory() : defaultScheduler!;
       final runs = await scheduler.runDue(
         widget.clock?.call() ?? DateTime.now(),
         network: network,

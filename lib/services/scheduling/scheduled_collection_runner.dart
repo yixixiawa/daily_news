@@ -37,6 +37,7 @@ class ScheduledCollectionRunner {
   Future<ScheduleExecutionResult> run(
     ScheduleExecutionContext context, {
     ContentFetcher? fetcherOverride,
+    String? endpointId,
   }) async {
     final subscription = await _subscriptions.getById(context.subscriptionId);
     if (subscription == null) {
@@ -53,7 +54,8 @@ class ScheduledCollectionRunner {
         continue;
       }
       for (final endpoint in source.endpoints) {
-        if (endpoint.enabled) {
+        if (endpoint.enabled &&
+            (endpointId == null || endpoint.endpointId == endpointId)) {
           endpoints.add((sourceId: source.source.sourceId, endpoint: endpoint));
         }
       }

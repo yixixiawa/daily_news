@@ -666,3 +666,11 @@ const Map<int, List<String>> kMigrations = {
 
 /// 当前数据库版本（与 [kMigrations] 的最大键保持一致）
 const int kDbVersion = 14;
+
+/// 迁移 SQL 镜像元信息（P9.2）
+///
+/// [kMigrations] 是运行时迁移事实源；`db/migrations.sql` 是其可审阅镜像，
+/// 由 `lib/services/db_migration_mirror.dart` 与 `test/db_migration_mirror_test.dart`
+/// 做逐版本逐语句自动校验。新增迁移时只需追加新版本条目并同步镜像。
+const String kMigrationSqlMirrorPath = 'db/migrations.sql';
+const int kMigrationMirrorVersion = kDbVersion;

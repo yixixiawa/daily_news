@@ -68,6 +68,16 @@ class TaskRepository {
     return rows.map(TaskRecord.fromMap).toList();
   }
 
+  /// 查询所有未完成（pending/queued/running）记录，供按类型恢复策略使用。
+  Future<List<TaskRecord>> listActive() async {
+    final rows = await _db.query(
+      'task_records',
+      where: "status IN ('pending','queued','running')",
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(TaskRecord.fromMap).toList();
+  }
+
   Future<int> markInterrupted({
     String? reason,
     DateTime? now,

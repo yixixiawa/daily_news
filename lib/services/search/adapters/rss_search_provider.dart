@@ -6,6 +6,7 @@ import 'package:xml/xml.dart' as xml;
 import '../../../core/errors/error_classification.dart';
 import '../../../core/ids.dart';
 import '../../../core/log.dart';
+import '../../../core/task/dio_cancellation.dart';
 import '../../../core/task/task_cancellation.dart';
 import '../../../models/search/search_candidate.dart';
 import '../../security/secure_http_client.dart';
@@ -64,6 +65,7 @@ class RssSearchProvider extends SearchProvider {
     final requestId = newLocalId('req');
     final started = DateTime.now().toUtc();
     final uri = buildUri(query);
+    final cancellation = token == null ? null : DioCancellationHandle(token);
     try {
       // 请求端也走统一安全策略：先结构 + DNS/IP 校验，禁用自动重定向逐跳校验。
       await policy.validate(uri.toString());
@@ -71,6 +73,7 @@ class RssSearchProvider extends SearchProvider {
       final response = await _dio
           .get<String>(
             uri.toString(),
+            cancelToken: cancellation?.cancelToken,
             options: Options(
               responseType: ResponseType.plain,
               followRedirects: false,
@@ -116,6 +119,10 @@ class RssSearchProvider extends SearchProvider {
     } on TaskCancelledSignal {
       rethrow;
     } catch (e) {
+      if (e is DioException && e.type == DioExceptionType.cancel) {
+        token?.confirmStopped();
+        throw const TaskCancelledSignal();
+      }
       AppLog.fail(Layers.net, 'RssSearchProvider.$providerId', e);
       return SearchProviderResponse(
         providerId: providerId,
@@ -127,6 +134,8 @@ class RssSearchProvider extends SearchProvider {
         errorCode: classifyTaskError(e).value,
         error: sanitizeTaskError(e),
       );
+    } finally {
+      cancellation?.dispose();
     }
   }
 

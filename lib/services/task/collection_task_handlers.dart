@@ -4,6 +4,7 @@ import '../../core/errors/error_classification.dart';
 import '../../core/task/task_cancellation.dart';
 import '../../models/source_endpoint.dart';
 import '../../models/task/task_record.dart';
+import '../collectors/cancellable_content_fetcher.dart';
 import '../collectors/collection_service.dart';
 import '../collectors/collector_interface.dart';
 import '../policies/collection_policy_engine.dart';
@@ -13,7 +14,6 @@ import '../repositories/budget_repository.dart';
 import '../repositories/policy_repository.dart';
 import '../repositories/source_repository.dart';
 import '../repositories/subscription_repository.dart';
-import '../scheduling/queue_scheduling_bridge.dart';
 import 'task_executor.dart';
 
 /// 采集类任务处理器：单个任务内入口以有界并发执行，共享同一预算快照，

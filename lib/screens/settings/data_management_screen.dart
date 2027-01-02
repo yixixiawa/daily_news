@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/data_management_state.dart';
+import '../../services/maintenance/data_maintenance_service.dart';
 
 /// 数据管理页（§7.2 F）：清理预览与确认、导出新闻/日报、备份与恢复。
 class DataManagementScreen extends StatefulWidget {
@@ -74,6 +75,12 @@ class _DataManagementScreenState extends State<DataManagementScreen> {
                   Text('过期文章正文：${p.oldArticles}'),
                   Text('合计可清理：${p.total}',
                       style: theme.textTheme.titleSmall),
+                  Text('dry-run 分类：可再生 ${p.byCategory['renewable'] ?? 0} / '
+                      '审计 ${p.byCategory['audit'] ?? 0} / '
+                      '用户资产 ${p.byCategory['userAsset'] ?? 0} / '
+                      '文章正文 ${p.byCategory['renewableValuable'] ?? 0}'),
+                  Text('受保护不清理：日报 ${p.protectedReports} / '
+                      '文章 ${p.protectedArticles}；在途任务 ${p.activeTasks}'),
                   CheckboxListTile(
                     dense: true,
                     title: const Text('同时清理旧日报'),
@@ -143,20 +150,48 @@ class _DataManagementScreenState extends State<DataManagementScreen> {
                     onChanged: (v) => _backupPayload = v,
                   ),
                   const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: (_backupPayload ?? '').isEmpty
-                        ? null
-                        : () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            await state.restoreFromJson(_backupPayload!);
-                            if (mounted && state.error == null) {
-                              messenger.showSnackBar(
-                                  const SnackBar(content: Text('恢复成功')));
-                            }
-                          },
-                    icon: const Icon(Icons.restore_from_trash),
-                    label: const Text('从粘贴内容恢复备份'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        onPressed: (_backupPayload ?? '').isEmpty
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                await state.restoreFromJson(
+                                  _backupPayload!,
+                                  mode: RestoreMode.merge,
+                                );
+                                if (mounted && state.error == null) {
+                                  messenger.showSnackBar(const SnackBar(
+                                      content: Text('合并导入完成')));
+                                }
+                              },
+                        icon: const Icon(Icons.merge_type),
+                        label: const Text('合并导入（保留旧数据）'),
+                      ),
+                      TextButton.icon(
+                        onPressed: (_backupPayload ?? '').isEmpty
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                await state.restoreFromJson(
+                                  _backupPayload!,
+                                  mode: RestoreMode.full,
+                                );
+                                if (mounted && state.error == null) {
+                                  messenger.showSnackBar(const SnackBar(
+                                      content: Text('完整恢复完成')));
+                                }
+                              },
+                        icon: const Icon(Icons.restore_from_trash),
+                        label: const Text('完整恢复（覆盖并预备份）'),
+                      ),
+                    ],
                   ),
+                  if (state.lastRestoreReport != null)
+                    Text('上次恢复：${state.lastRestoreReport!.summary}'),
                 ],
               ),
             ),

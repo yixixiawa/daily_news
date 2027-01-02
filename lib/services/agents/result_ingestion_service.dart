@@ -6,6 +6,7 @@ import '../../core/task/task_cancellation.dart';
 import '../../models/agent/agent_models.dart';
 import '../../models/raw_article.dart';
 import '../../models/source_endpoint.dart';
+import '../collectors/cancellable_content_fetcher.dart';
 import '../collectors/collector_interface.dart';
 import '../collectors/webpage_collector.dart';
 import '../repositories/agent_repository.dart';
@@ -116,7 +117,7 @@ class ResultIngestionService {
                 sourceId: discoverySourceId,
                 fetcher: token == null
                     ? _fetcher
-                    : _CancellableFetcher(_fetcher, token),
+                    : CancellableContentFetcher(_fetcher, token),
                 maxItems: 1,
               ),
             );
@@ -177,6 +178,8 @@ class ResultIngestionService {
     try {
       await Future.wait(workers);
     } on TaskCancelledSignal {
+      // Future.wait 返回意味着所有 Worker Future 均已退出，底层不再有在途采集。
+      token?.confirmStopped();
       rethrow;
     }
     token?.throwIfCancelled();
@@ -197,24 +200,5 @@ class ResultIngestionService {
       }
     }
     return null;
-  }
-}
-
-class _CancellableFetcher implements ContentFetcher {
-  _CancellableFetcher(this._inner, this._token);
-
-  final ContentFetcher _inner;
-  final TaskCancellationToken _token;
-
-  @override
-  Future<HttpPayload> fetch(
-    Uri uri, {
-    int maxBytes = SafeContentFetcher.defaultMaxBytes,
-    Duration timeout = SafeContentFetcher.defaultTimeout,
-  }) async {
-    _token.throwIfCancelled();
-    final payload = await _inner.fetch(uri, maxBytes: maxBytes, timeout: timeout);
-    _token.throwIfCancelled();
-    return payload;
   }
 }

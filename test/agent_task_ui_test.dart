@@ -2,6 +2,7 @@ import 'package:daily_news/models/agent/agent_models.dart';
 import 'package:daily_news/providers/agent_task_state.dart';
 import 'package:daily_news/screens/agents/agent_task_screen.dart';
 import 'package:daily_news/services/repositories/agent_repository.dart';
+import 'package:daily_news/services/task/task_orchestrator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -10,7 +11,8 @@ import 'package:sqflite/sqflite.dart';
 import 'helpers/migration_test_db.dart';
 
 class _FakeAgentTaskState extends AgentTaskState {
-  _FakeAgentTaskState({required super.repository});
+  _FakeAgentTaskState({required super.repository})
+      : super(orchestrator: createTaskOrchestrator(handlers: const {}));
 
   @override
   Future<AgentBatchResult> startSearch({

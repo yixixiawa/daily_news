@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:daily_news/core/task/task_cancellation.dart';
 import 'package:daily_news/models/task/task_record.dart';
 import 'package:daily_news/services/collectors/collector_interface.dart';
 import 'package:daily_news/services/repositories/task_repository.dart';
@@ -103,7 +104,7 @@ void main() {
       subscriptionId: 'sub_cancel',
     ));
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    queue.cancelSubscription('sub_cancel');
+    await queue.cancelSubscription('sub_cancel');
     release.complete();
     final r1 = await f1;
     final r2 = await f2;
@@ -119,6 +120,7 @@ class _NoopFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   }) async =>
       HttpPayload(uri: uri, bytes: const [], contentType: 'text/plain', statusCode: 200);
 }

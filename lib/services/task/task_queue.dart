@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../core/errors/error_classification.dart';
+import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../core/task/task_cancellation.dart';
+import '../../core/task/task_state_machine.dart';
 import '../../models/task/task_record.dart';
 import '../repositories/task_repository.dart';
 import 'task_executor.dart';
@@ -36,7 +38,7 @@ class _RunningTask {
 }
 
 /// 有界并发任务队列：全局/订阅并发上限、优先级与公平性、来源冷却、
-/// 去重键、单任务超时、取消、指数退避重试与持久化状态（§2.2–§2.3）。
+/// 去重键、单任务超时、取消、受控重试与持久化状态（§2.2–§2.3 / P9.1）。
 class TaskQueue extends ChangeNotifier {
   TaskQueue({
     required this.executor,
@@ -55,7 +57,15 @@ class TaskQueue extends ChangeNotifier {
   final Map<String, Completer<TaskRecord>> _waiters = {};
   final Map<String, DateTime> _lastSourceStart = {};
   bool _pumping = false;
+  bool _closed = false;
+  bool _disposed = false;
+  int _persistenceErrors = 0;
+  Future<void> _persistChain = Future.value();
   Timer? _cooldownTimer;
+
+  /// 持久化写入异常计数，供可观测性检查（异常同时进入 AppLog.fail）。
+  int get persistenceErrorCount => _persistenceErrors;
+  bool get isClosed => _closed;
 
   List<TaskRecord> get runningRecords =>
       [for (final item in _running.values) item.record];
@@ -85,8 +95,70 @@ class TaskQueue extends ChangeNotifier {
 
   int get activeCount => _running.length + _pending.length;
 
+  /// 拒绝新任务；已排队任务按配置取消或继续排空。
+  Future<void> close({bool cancelRunning = false}) async {
+    if (_closed) return;
+    _closed = true;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+    if (cancelRunning) {
+      for (final id in List<String>.from(_running.keys)) {
+        unawaited(cancel(id, reason: TaskCancelReason.shutdown));
+      }
+    }
+    for (final cmd in List<TaskCommand>.from(_pending)) {
+      _pending.remove(cmd);
+      final record = TaskRecord.fromCommand(cmd).copyWith(
+        status: TaskStatus.cancelled,
+        error: '队列已关闭',
+        finishedAt: _now().toUtc(),
+      );
+      await _persist(record);
+      _completeWaiter(cmd.taskId, record);
+    }
+    _notify();
+  }
+
+  /// 等待活动任务排空；[timeout] 为最大等待时长，超时返回 false。
+  Future<bool> drain({Duration? timeout}) async {
+    if (activeCount == 0) return true;
+    final completer = Completer<bool>();
+    void check() {
+      if (activeCount == 0 && !completer.isCompleted) {
+        completer.complete(true);
+      }
+    }
+
+    addListener(check);
+    try {
+      if (timeout == null) return await completer.future;
+      return await completer.future.timeout(timeout, onTimeout: () => false);
+    } finally {
+      removeListener(check);
+    }
+  }
+
+  /// 应用退出时释放 Timer、取消信号与内存态；不得由页面 dispose 触发。
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _closed = true;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+    for (final item in _running.values) {
+      item.token.cancel(TaskCancelReason.shutdown);
+    }
+    _pending.clear();
+    _running.clear();
+    super.dispose();
+  }
+
   /// 入队并返回 taskId；重复去重键返回正在活动的既有任务 ID。
   Future<String> enqueue(TaskCommand command) async {
+    if (_closed || _disposed) {
+      throw StateError('任务队列已关闭，拒绝新任务');
+    }
     final key = command.dedupeKey?.trim() ?? '';
     if (key.isNotEmpty) {
       for (final item in _running.values) {
@@ -107,10 +179,13 @@ class TaskQueue extends ChangeNotifier {
     if (_pending.length >= config.maxQueued) {
       throw StateError('任务队列已满（上限 ${config.maxQueued}）');
     }
-    await repository?.upsert(TaskRecord.fromCommand(command));
     _pending.add(command);
-    notifyListeners();
-    _pump();
+    // 先把 pending 写入挂到串行链尾，再同步泵入运行态，最后 await 落库；
+    // 保证 pending → running 的持久化顺序，同时避免 submit 竞态。
+    final pendingWrite = _persist(TaskRecord.fromCommand(command));
+    _notify();
+    unawaited(_pump());
+    await pendingWrite;
     return command.taskId;
   }
 
@@ -126,46 +201,48 @@ class TaskQueue extends ChangeNotifier {
     return completer.future;
   }
 
-  /// 取消排队中或执行中的任务；返回是否找到该任务。
-  bool cancel(String taskId) {
+  /// 取消排队中或执行中的任务；所有状态写入均 await。
+  Future<bool> cancel(
+    String taskId, {
+    TaskCancelReason reason = TaskCancelReason.user,
+  }) async {
     final pendingIndex = _pending.indexWhere((c) => c.taskId == taskId);
     if (pendingIndex >= 0) {
       final cmd = _pending.removeAt(pendingIndex);
-      repository?.upsert(
-        TaskRecord.fromCommand(cmd).copyWith(
-          status: TaskStatus.cancelled,
-          error: '任务已取消',
-          finishedAt: _now().toUtc(),
-        ),
+      final record = TaskRecord.fromCommand(cmd).copyWith(
+        status: TaskStatus.cancelled,
+        error: reason.label,
+        finishedAt: _now().toUtc(),
       );
-      final waiter = _waiters.remove(taskId);
-      if (waiter != null && !waiter.isCompleted) {
-        waiter.complete(
-          TaskRecord.fromCommand(cmd).copyWith(
-            status: TaskStatus.cancelled,
-            error: '任务已取消',
-            finishedAt: _now().toUtc(),
-          ),
-        );
-      }
-      notifyListeners();
+      await _persist(record);
+      _completeWaiter(taskId, record);
+      _notify();
       return true;
     }
     final running = _running[taskId];
     if (running != null) {
-      running.token.cancel();
+      running.token.cancel(reason);
+      await _commitState(
+        running,
+        TaskStatus.cancelRequested,
+        error: '${reason.label}，等待底层确认停止',
+      );
       return true;
     }
     return false;
   }
 
   /// 取消某一订阅的所有活动任务（例如订阅被停用）。
-  void cancelSubscription(String subscriptionId) {
+  Future<void> cancelSubscription(String subscriptionId) async {
     for (final cmd in List<TaskCommand>.from(_pending)) {
-      if (cmd.subscriptionId == subscriptionId) cancel(cmd.taskId);
+      if (cmd.subscriptionId == subscriptionId) {
+        await cancel(cmd.taskId);
+      }
     }
     for (final id in List<String>.from(_running.keys)) {
-      if (_running[id]?.command.subscriptionId == subscriptionId) cancel(id);
+      if (_running[id]?.command.subscriptionId == subscriptionId) {
+        await cancel(id);
+      }
     }
   }
 
@@ -173,16 +250,18 @@ class TaskQueue extends ChangeNotifier {
   void clearInMemory() {
     _pending.clear();
     for (final item in _running.values) {
-      item.token.cancel();
+      item.token.cancel(TaskCancelReason.shutdown);
     }
     _running.clear();
-    notifyListeners();
+    _notify();
   }
 
-  void _pump() {
-    if (_pumping) return;
+  Future<void> _pump() async {
+    if (_pumping || _closed || _disposed) return;
     _pumping = true;
+    final started = <_RunningTask>[];
     try {
+      // 同步建立所有可启动的运行态，保证 enqueue 返回时 activeCount 已准确。
       while (_running.length < config.maxConcurrentTasks && _pending.isNotEmpty) {
         final idx = _pickNext();
         if (idx < 0) break;
@@ -190,11 +269,13 @@ class TaskQueue extends ChangeNotifier {
         final record = TaskRecord.fromCommand(cmd).copyWith(
           status: TaskStatus.running,
           attempts: 1,
+          attemptId: newLocalId('attempt'),
           startedAt: _now().toUtc(),
         );
         final token = TaskCancellationToken();
         final completer = Completer<TaskRecord>();
-        _running[cmd.taskId] = _RunningTask(cmd, record, token, completer);
+        final entry = _RunningTask(cmd, record, token, completer);
+        _running[cmd.taskId] = entry;
         final waiter = _waiters.remove(cmd.taskId);
         if (waiter != null && !waiter.isCompleted) {
           completer.future.then(waiter.complete, onError: waiter.completeError);
@@ -202,9 +283,12 @@ class TaskQueue extends ChangeNotifier {
         if (cmd.sourceId != null) {
           _lastSourceStart[cmd.sourceId!] = _now();
         }
-        repository?.upsert(record);
-        notifyListeners();
-        unawaited(_run(_running[cmd.taskId]!));
+        started.add(entry);
+      }
+      for (final entry in started) {
+        await _commitState(entry, TaskStatus.running);
+        _notify();
+        unawaited(_run(entry));
       }
     } finally {
       _pumping = false;
@@ -216,7 +300,10 @@ class TaskQueue extends ChangeNotifier {
   void _scheduleCooldownRepump() {
     _cooldownTimer?.cancel();
     _cooldownTimer = null;
-    if (_pending.isEmpty || config.sourceCooldown <= Duration.zero) return;
+    if (_disposed || _closed || _pending.isEmpty ||
+        config.sourceCooldown <= Duration.zero) {
+      return;
+    }
     final now = _now();
     Duration? shortest;
     for (final cmd in _pending) {
@@ -233,7 +320,7 @@ class TaskQueue extends ChangeNotifier {
     if (shortest != null) {
       _cooldownTimer = Timer(shortest, () {
         _cooldownTimer = null;
-        _pump();
+        unawaited(_pump());
       });
     }
   }
@@ -283,31 +370,43 @@ class TaskQueue extends ChangeNotifier {
     try {
       while (true) {
         entry.token.throwIfCancelled();
-        entry.record = entry.record.copyWith(
-          status: TaskStatus.running,
+        await _commitState(
+          entry,
+          TaskStatus.running,
           attempts: attempt,
-          startedAt: attempt == 1 ? _now().toUtc() : entry.record.startedAt,
+          attemptId: newLocalId('attempt'),
+          startedAt: attempt == 1 ? _now().toUtc() : null,
           clearError: true,
         );
-        repository?.upsert(entry.record);
-        notifyListeners();
         AppLog.enter(
           Layers.state,
           'TaskQueue.execute',
-          '${cmd.type.value} · ${cmd.taskId} · 第 $attempt 次',
+          '${cmd.type.value} · ${cmd.taskId} · 第 $attempt 次 · ${entry.record.attemptId}',
         );
         final outcome = await executor.execute(
           cmd,
           entry.token,
           onProgress: (label) {
             entry.record = entry.record.copyWith(progressLabel: label);
-            repository?.upsert(entry.record);
-            notifyListeners();
+            unawaited(_persist(entry.record));
+            _notify();
           },
         );
         entry.token.throwIfCancelled();
         finalOutcome = outcome;
         if (outcome.status != TaskStatus.failed) break;
+        // 超时/取消未确认底层停止 → 不允许盲目并发重试，转需人工确认。
+        if (!outcome.stopConfirmed ||
+            outcome.status == TaskStatus.timeoutRequested ||
+            outcome.status == TaskStatus.cancelRequested) {
+          finalOutcome = TaskOutcome(
+            status: TaskStatus.needsReview,
+            error: outcome.error ?? '底层执行结果未知，需人工确认',
+            errorKind: outcome.errorKind,
+            stopConfirmed: false,
+          );
+          break;
+        }
         final kind = outcome.errorKind ?? TaskErrorKind.unknownError;
         final canRetry = kind.retryable && attempt < cmd.maxAttempts;
         if (!canRetry) break;
@@ -315,10 +414,12 @@ class TaskQueue extends ChangeNotifier {
         attempt++;
       }
     } on TaskCancelledSignal {
-      finalOutcome = const TaskOutcome(
+      finalOutcome = TaskOutcome(
         status: TaskStatus.cancelled,
-        error: '任务已取消',
+        error: entry.token.reason?.label ?? '任务已取消',
         errorKind: TaskErrorKind.cancelled,
+        stopConfirmed: entry.token.stopConfirmed,
+        cancelReason: entry.token.reason,
       );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'TaskQueue.run', e, st);
@@ -328,22 +429,104 @@ class TaskQueue extends ChangeNotifier {
         errorKind: classifyTaskError(e),
       );
     } finally {
-      final status = entry.token.isCancelled && finalOutcome.status != TaskStatus.completed
-          ? TaskStatus.cancelled
-          : finalOutcome.status;
-      entry.record = entry.record.copyWith(
-        status: status,
+      final status = _finalStatus(entry, finalOutcome);
+      final error = status == TaskStatus.cancelled
+          ? (finalOutcome.error ?? '任务已取消')
+          : finalOutcome.error;
+      await _commitState(
+        entry,
+        status,
         attempts: attempt,
-        error: status == TaskStatus.cancelled ? '任务已取消' : finalOutcome.error,
+        error: error,
         resultSummary: finalOutcome.summary,
         result: finalOutcome.result,
         finishedAt: _now().toUtc(),
       );
-      await repository?.upsert(entry.record);
       _running.remove(cmd.taskId);
-      notifyListeners();
+      _notify();
       if (!entry.completer.isCompleted) entry.completer.complete(entry.record);
-      _pump();
+      _completeWaiter(cmd.taskId, entry.record);
+      unawaited(_pump());
     }
+  }
+
+  static TaskStatus _finalStatus(
+    _RunningTask entry,
+    TaskOutcome outcome,
+  ) {
+    final token = entry.token;
+    if (!outcome.stopConfirmed &&
+        (outcome.status == TaskStatus.timeoutRequested ||
+            outcome.status == TaskStatus.cancelRequested)) {
+      return TaskStatus.needsReview;
+    }
+    if (outcome.status == TaskStatus.completed ||
+        outcome.status == TaskStatus.partialSuccess) {
+      return outcome.status;
+    }
+    if (token.isCancelled) {
+      if (token.reason == TaskCancelReason.timeout) {
+        return outcome.stopConfirmed ? TaskStatus.timedOut : TaskStatus.needsReview;
+      }
+      return outcome.stopConfirmed ? TaskStatus.cancelled : TaskStatus.needsReview;
+    }
+    return outcome.status;
+  }
+
+  Future<void> _commitState(
+    _RunningTask entry,
+    TaskStatus status, {
+    int? attempts,
+    String? attemptId,
+    String? error,
+    Map<String, Object?>? resultSummary,
+    Object? result,
+    DateTime? startedAt,
+    DateTime? finishedAt,
+    bool clearError = false,
+  }) async {
+    try {
+      TaskStateMachine.requireTransition(entry.record.status, status);
+    } catch (e, st) {
+      AppLog.fail(Layers.state, 'TaskQueue.stateTransition', e, st);
+    }
+    entry.record = entry.record.copyWith(
+      status: status,
+      attempts: attempts,
+      attemptId: attemptId,
+      error: error,
+      resultSummary: resultSummary,
+      result: result,
+      startedAt: startedAt,
+      finishedAt: finishedAt,
+      clearError: clearError,
+    );
+    await _persist(entry.record);
+    _notify();
+  }
+
+  /// 串行化所有持久化写入，保证状态与 attempt 的先后顺序可证明（§3.6 第 8 条）。
+  Future<void> _persist(TaskRecord record) {
+    final write = _persistChain.then((_) async {
+      final repo = repository;
+      if (repo == null) return;
+      try {
+        await repo.upsert(record);
+      } catch (e, st) {
+        _persistenceErrors++;
+        AppLog.fail(Layers.state, 'TaskQueue.persist(${record.taskId})', e, st);
+      }
+    });
+    _persistChain = write.catchError((_) {});
+    return write;
+  }
+
+  void _completeWaiter(String taskId, TaskRecord record) {
+    final waiter = _waiters.remove(taskId);
+    if (waiter != null && !waiter.isCompleted) waiter.complete(record);
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 }

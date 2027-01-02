@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../app/app_dependencies.dart';
 import '../core/responsive.dart';
 import '../models/subscription_schedule.dart';
 import '../providers/source_state.dart';
@@ -10,7 +11,6 @@ import '../services/repositories/budget_repository.dart';
 import '../services/repositories/policy_repository.dart';
 import '../services/repositories/schedule_repository.dart';
 import '../services/repositories/subscription_repository.dart';
-import '../services/scheduling/scheduled_collection_runner.dart';
 import '../services/scheduling/subscription_scheduler.dart';
 import '../widgets/subscription_editor.dart';
 import 'collection_policy_screen.dart';
@@ -115,8 +115,7 @@ class _SubscriptionManagementScreenState
     final state = context.read<SubscriptionState>();
     if (state.mutating) return;
     final scheduler =
-        widget.scheduler ??
-        createSubscriptionScheduler(await DatabaseService.instance.database);
+        widget.scheduler ?? context.read<AppDependencies>().bridge.scheduler;
     if (!mounted) return;
     try {
       final run = await scheduler.runNow(subscription.profile.subscriptionId);

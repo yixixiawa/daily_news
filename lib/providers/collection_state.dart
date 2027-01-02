@@ -3,53 +3,32 @@ import 'package:sqflite/sqflite.dart';
 
 import '../core/log.dart';
 import '../models/raw_article.dart';
+import '../models/scheduled_task_run.dart';
 import '../models/source_endpoint.dart';
 import '../models/source_registry.dart';
 import '../models/task/task_record.dart';
 import '../services/collectors/collection_service.dart';
-import '../services/collectors/collector_interface.dart';
 import '../services/database_service.dart';
-import '../services/policies/collection_policy_engine.dart';
-import '../services/policies/resource_budget_manager.dart';
 import '../services/repositories/article_repository.dart';
-import '../services/repositories/budget_repository.dart';
-import '../services/repositories/policy_repository.dart';
 import '../services/repositories/source_repository.dart';
 import '../services/repositories/subscription_repository.dart';
+import '../services/scheduling/subscription_scheduler.dart';
 import '../services/task/task_orchestrator.dart';
 
 /// 采集状态，与 AppState / SourceState / SubscriptionState 分离。
 ///
-/// P3.1-B：以 `Map<taskId, TaskViewState>` 跟踪多个并发任务，`running` 仅是
-/// 「活动任务数 > 0」的派生兼容属性，不再作为禁止其他任务的全局门闩。
-/// 注入 [orchestrator] 后，所有采集通过统一 TaskQueue 提交与取消。
+/// P9.0：所有采集命令统一经应用级 [TaskOrchestrator] 提交，删除 queue 缺失时
+/// 直接执行业务方法的静默回退；`running` 仅是「活动任务数 > 0」的派生属性。
 class CollectionState extends ChangeNotifier {
   CollectionState({
-    CollectionService? service,
     ArticleRepository? articles,
-    SourceRepository? sources,
-    PolicyRepository? policies,
-    BudgetRepository? budgets,
-    SubscriptionRepository? subscriptions,
-    this.fetcher,
     this.subscriptionId,
-    this.orchestrator,
-  }) : _injectedService = service,
-       _injectedArticles = articles,
-       _injectedSources = sources,
-       _injectedPolicies = policies,
-       _injectedBudgets = budgets,
-       _injectedSubscriptions = subscriptions;
+    required this.orchestrator,
+  }) : _injectedArticles = articles;
 
-  final CollectionService? _injectedService;
   final ArticleRepository? _injectedArticles;
-  final SourceRepository? _injectedSources;
-  final PolicyRepository? _injectedPolicies;
-  final BudgetRepository? _injectedBudgets;
-  final SubscriptionRepository? _injectedSubscriptions;
-  final ContentFetcher? fetcher;
   final String? subscriptionId;
-  final TaskOrchestrator? orchestrator;
+  final TaskOrchestrator orchestrator;
   Future<Database>? _databaseFuture;
 
   Future<Database> get _database =>
@@ -59,7 +38,6 @@ class CollectionState extends ChangeNotifier {
   Object? _error;
   CollectionRunResult? _lastResult;
   List<RawArticleWithSources> _articles = [];
-  String? _loadedKeyword;
 
   /// 兼容旧 UI：仅表示是否存在活动任务，不再阻止提交新任务。
   bool get running => _tasks.values.any((t) => t.status.isActive);
@@ -70,125 +48,60 @@ class CollectionState extends ChangeNotifier {
   /// 多任务进度视图，供任务中心同时展示多个采集任务。
   List<TaskViewState> get tasks => List.unmodifiable(_tasks.values);
 
-  bool cancelTask(String taskId) => orchestrator?.cancel(taskId) ?? false;
+  Future<bool> cancelTask(String taskId) => orchestrator.cancel(taskId);
 
-  void cancelAll() {
+  Future<void> cancelAll() async {
     for (final id in List<String>.from(_tasks.keys)) {
-      orchestrator?.cancel(id);
+      await orchestrator.cancel(id);
     }
   }
 
-  Future<CollectionService> _serviceFor(
-    String? sourceId, {
-    String? requestedSubscriptionId,
-  }) async {
-    final injected = _injectedService;
-    if (injected != null) return injected;
-
-    final sources = _injectedSources ?? SourceRepository(await _database);
-    final articles = _injectedArticles ?? ArticleRepository(await _database);
-    final policies = _injectedPolicies ?? PolicyRepository(await _database);
-    final budgets = _injectedBudgets ?? BudgetRepository(await _database);
-
-    var resolvedSubscriptionId = requestedSubscriptionId ?? subscriptionId;
-    if (resolvedSubscriptionId == null && sourceId != null) {
-      final subscriptions =
-          _injectedSubscriptions ??
-          SubscriptionRepository(await _database, sources);
-      final active = await subscriptions.getAll(includeDisabled: false);
-      for (final item in active) {
-        if (item.sources.any((s) => s.source.sourceId == sourceId)) {
-          resolvedSubscriptionId = item.profile.subscriptionId;
-          break;
-        }
+  /// 按信息源反查所属订阅，保证统一队列命令携带完整 subscriptionId。
+  Future<String?> _resolveSubscriptionId(String? sourceId) async {
+    if (subscriptionId != null) return subscriptionId;
+    if (sourceId == null) return null;
+    final sources = SourceRepository(await _database);
+    final subscriptions =
+        SubscriptionRepository(await _database, sources);
+    for (final item in await subscriptions.getAll(includeDisabled: false)) {
+      if (item.sources.any((s) => s.source.sourceId == sourceId)) {
+        return item.profile.subscriptionId;
       }
     }
-
-    ResourceBudgetManager? manager;
-    if (resolvedSubscriptionId != null) {
-      final budget =
-          await budgets.getForSubscription(resolvedSubscriptionId) ??
-          await budgets.getOrCreate(resolvedSubscriptionId);
-      manager = ResourceBudgetManager(budgets, budget);
-    }
-
-    return CollectionService(
-      sources: sources,
-      articles: articles,
-      fetcher: fetcher,
-      policyEngine: CollectionPolicyEngine(policies),
-      budgetManager: manager,
-      subscriptionId: resolvedSubscriptionId,
-    );
+    return null;
   }
 
-  /// 对单个启用的入口执行真实采集，并把结果持久化。
+  /// 对单个启用的入口执行真实采集，结果由统一队列持久化。
   Future<CollectionRunResult> collectEndpoint(
     SourceEndpoint endpoint, {
     String? sourceId,
     String? subscriptionId,
-  }) =>
-      _trackTask(
-        type: TaskType.sourceCollection,
-        subscriptionId: subscriptionId ?? this.subscriptionId,
-        sourceId: sourceId ?? endpoint.sourceId,
-        useQueue: false,
-        action: () async {
-          final service = await _serviceFor(
-            sourceId ?? endpoint.sourceId,
-            requestedSubscriptionId: subscriptionId,
-          );
-          final result = await service.collectEndpoint(
-            endpoint,
-            sourceId: sourceId ?? endpoint.sourceId,
-            subscriptionId: subscriptionId,
-          );
-          _lastResult = result;
-          if (result.error != null) _error = result.error;
-          await loadArticles(
-            sourceId: result.sourceId,
-            keyword: _loadedKeyword,
-          );
-          return result;
-        },
-      );
+  }) async {
+    final resolvedSourceId = sourceId ?? endpoint.sourceId;
+    final resolvedSubscriptionId =
+        subscriptionId ?? await _resolveSubscriptionId(resolvedSourceId);
+    return _trackTask<CollectionRunResult>(
+      type: TaskType.sourceCollection,
+      subscriptionId: resolvedSubscriptionId,
+      sourceId: resolvedSourceId,
+      endpointId: endpoint.endpointId,
+    );
+  }
 
-  /// 采集一个信息源下所有启用的入口；注入队列时由队列有界并发执行，
-  /// 单个入口失败不影响其余入口。
+  /// 采集一个信息源下所有启用的入口；由统一队列执行并持久化结果。
   Future<List<CollectionRunResult>> collectSource(
     SourceWithEndpoints source, {
     String? subscriptionId,
-  }) =>
-      _trackTask(
-        type: TaskType.sourceCollection,
-        subscriptionId: subscriptionId ?? this.subscriptionId,
-        sourceId: source.source.sourceId,
-        useQueue: true,
-        action: () async {
-          final service = await _serviceFor(
-            source.source.sourceId,
-            requestedSubscriptionId: subscriptionId,
-          );
-          final results = <CollectionRunResult>[];
-          for (final endpoint in source.endpoints.where((e) => e.enabled)) {
-            results.add(
-              await service.collectEndpoint(
-                endpoint,
-                sourceId: source.source.sourceId,
-                subscriptionId: subscriptionId,
-              ),
-            );
-          }
-          if (results.isNotEmpty) _lastResult = results.last;
-          final errors = [
-            for (final r in results)
-              if (r.error != null) r.error!,
-          ];
-          if (errors.isNotEmpty) _error = errors.join('；');
-          await loadArticles(sourceId: source.source.sourceId);
-          return results;
-        },
-      );
+  }) async {
+    final resolvedSubscriptionId =
+        subscriptionId ??
+        await _resolveSubscriptionId(source.source.sourceId);
+    return _trackTask<List<CollectionRunResult>>(
+      type: TaskType.sourceCollection,
+      subscriptionId: resolvedSubscriptionId,
+      sourceId: source.source.sourceId,
+    );
+  }
 
   /// 独立于日报查询原始文章。
   Future<void> loadArticles({
@@ -202,7 +115,6 @@ class CollectionState extends ChangeNotifier {
       keyword: keyword,
       limit: limit,
     );
-    _loadedKeyword = keyword;
     notifyListeners();
   }
 
@@ -210,45 +122,19 @@ class CollectionState extends ChangeNotifier {
     required TaskType type,
     required String? subscriptionId,
     required String? sourceId,
-    required bool useQueue,
-    required Future<T> Function() action,
+    String? endpointId,
   }) async {
-    final queue = useQueue ? orchestrator : null;
-    if (queue == null) {
-      // 未注入队列时保持独立任务跟踪，不再设置全局互斥门闩。
-      final id = 'local_${DateTime.now().microsecondsSinceEpoch}';
-      _tasks[id] = TaskViewState(
-        taskId: id,
-        type: type,
-        status: TaskStatus.running,
-        subscriptionId: subscriptionId,
-        sourceId: sourceId,
-      );
-      _error = null;
-      notifyListeners();
-      try {
-        return await AppLog.trace(
-          Layers.state,
-          'CollectionState.${type.value}',
-          action,
-        );
-      } catch (e, st) {
-        _error = e;
-        AppLog.fail(Layers.state, 'CollectionState.${type.value}', e, st);
-        rethrow;
-      } finally {
-        _tasks.remove(id);
-        notifyListeners();
-      }
-    }
-
     final command = TaskCommand(
       type: type,
       subscriptionId: subscriptionId,
       sourceId: sourceId,
       dedupeKey: subscriptionId != null && sourceId != null
           ? '${type.value}:$subscriptionId:$sourceId'
+              '${endpointId != null ? ':$endpointId' : ''}'
           : null,
+      payload: {
+        'endpointId': ?endpointId,
+      },
     );
     _tasks[command.taskId] = TaskViewState(
       taskId: command.taskId,
@@ -260,7 +146,7 @@ class CollectionState extends ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
-      final record = await queue.submitAndWait(command);
+      final record = await orchestrator.submitAndWait(command);
       _tasks[command.taskId] = TaskViewState(
         taskId: record.taskId,
         type: record.type,
@@ -276,9 +162,22 @@ class CollectionState extends ChangeNotifier {
           record.status == TaskStatus.cancelled) {
         throw StateError(record.error ?? '采集任务未成功');
       }
+      final result = _adaptResult<T>(
+        record.result,
+        sourceId: sourceId,
+        endpointId: endpointId,
+      );
+      if (result is CollectionRunResult) {
+        _lastResult = result;
+      } else if (result is List<CollectionRunResult> && result.isNotEmpty) {
+        _lastResult = result.last;
+      }
       await loadArticles(sourceId: sourceId);
-      if (record.result is T) return record.result as T;
-      throw StateError('队列任务未返回预期结果（${record.taskId}）');
+      return result;
+    } catch (e, st) {
+      _error = e;
+      AppLog.fail(Layers.state, 'CollectionState.${type.value}', e, st);
+      rethrow;
     } finally {
       // 保留终态一段时间供 UI 观察，随后清理；活动态实时同步。
       final current = _tasks[command.taskId];
@@ -291,4 +190,39 @@ class CollectionState extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// 将统一队列的调度执行结果适配为采集 UI 既有结果类型。
+  T _adaptResult<T>(
+    Object? raw, {
+    required String? sourceId,
+    String? endpointId,
+  }) {
+    if (raw is T) return raw;
+    if (raw is ScheduleExecutionResult) {
+      final now = DateTime.now().toUtc();
+      final single = CollectionRunResult(
+        status: _mapRunStatus(raw.status),
+        sourceId: sourceId ?? '',
+        endpointId: endpointId ?? '',
+        startedAt: now,
+        finishedAt: now,
+        inserted: raw.inserted,
+        updated: raw.updated,
+        filtered: raw.filtered,
+        requestsMade: raw.requests,
+        error: raw.error,
+      );
+      if (T == List<CollectionRunResult>) return [single] as T;
+      if (T == CollectionRunResult) return single as T;
+    }
+    throw StateError('队列任务未返回预期结果（$T）');
+  }
+
+  CollectionJobStatus _mapRunStatus(TaskRunStatus status) => switch (status) {
+    TaskRunStatus.completed => CollectionJobStatus.completed,
+    TaskRunStatus.partialSuccess => CollectionJobStatus.partialSuccess,
+    TaskRunStatus.cancelled => CollectionJobStatus.cancelled,
+    TaskRunStatus.budgetExceeded => CollectionJobStatus.budgetExceeded,
+    _ => CollectionJobStatus.failed,
+  };
 }

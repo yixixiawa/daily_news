@@ -58,19 +58,38 @@ class AgentOrchestrator {
   final SearchProviderRegistry registry;
   final BudgetReservationService budgetService;
   final CandidateValidator validator;
-  final AgentPlanBuilder planBuilder;
-  final int maxConcurrentWorkers;
-  final Duration maxBatchDuration;
+  AgentPlanBuilder planBuilder;
+  int maxConcurrentWorkers;
+  Duration maxBatchDuration;
   final ResultIngestionService ingestion;
-  final AgentConfig _config;
+  AgentConfig _config;
   final DateTime Function() _now;
+
+  /// 热更新配置（P9.1）：同一 Orchestrator 实例内生效，不重建实例、不丢失 Token 注册表。
+  void reconfigure(AgentConfig next) {
+    final normalized = _normalizeConfig(next);
+    _config = normalized;
+    maxConcurrentWorkers = normalized.maxConcurrentWorkers;
+    maxBatchDuration = Duration(seconds: normalized.batchTimeoutSeconds);
+    planBuilder = AgentPlanBuilder(
+      enabledAngles: [
+        for (final i in normalized.enabledAngleIndices)
+          AgentPlanBuilder.defaultAngles[i],
+      ],
+    );
+  }
+
+  AgentConfig get config => _config;
 
   final Map<String, TaskCancellationToken> _tokens = {};
 
-  bool cancel(String batchId) {
+  bool cancel(
+    String batchId, {
+    TaskCancelReason reason = TaskCancelReason.user,
+  }) {
     final token = _tokens[batchId];
     if (token == null) return false;
-    token.cancel();
+    token.cancel(reason);
     return true;
   }
 
@@ -212,6 +231,8 @@ class AgentOrchestrator {
       try {
         await Future.wait(workers);
       } on TaskCancelledSignal {
+        // Future.wait 返回意味着所有 Worker Future 均已退出。
+        token.confirmStopped();
         await budget.releaseAll();
         return await _finish(
           batchId,
@@ -282,6 +303,7 @@ class AgentOrchestrator {
         finishedAt: _now().toUtc(),
       );
     } on TaskCancelledSignal {
+      token.confirmStopped();
       return await _finish(
         batchId,
         AgentBatchStatus.cancelled,

@@ -44,6 +44,7 @@ class _FakeHtmlFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   }) async {
     final html = '''
     <html><head><title>${uri.host} 报道</title></head>
@@ -228,7 +229,9 @@ void main() {
       externalToken: token,
       onBatchCreated: (id) => createdBatchId = id,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    for (var i = 0; i < 50 && createdBatchId == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(createdBatchId, isNotNull);
     expect(orchestrator.cancel(createdBatchId!), isTrue);
     final result = await future;
@@ -284,6 +287,7 @@ class _CountingFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   }) async {
     _increment();
     return HttpPayload(

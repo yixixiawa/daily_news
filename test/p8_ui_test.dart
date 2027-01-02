@@ -12,6 +12,7 @@ import 'package:daily_news/services/observability/task_observability_service.dar
 import 'package:daily_news/services/repositories/source_repository.dart';
 import 'package:daily_news/services/repositories/subscription_repository.dart';
 import 'package:daily_news/services/repositories/subscription_upgrade_repository.dart';
+import 'package:daily_news/services/task/task_orchestrator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -72,7 +73,10 @@ void main() {
 
   testWidgets('Agent 配置页展示硬上限并支持保存', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final state = AgentTaskState(database: Future.value(db));
+    final state = AgentTaskState(
+      orchestrator: createTaskOrchestrator(handlers: const {}),
+      database: Future.value(db),
+    );
     await tester.pumpWidget(
       ChangeNotifierProvider<AgentTaskState>.value(
         value: state,

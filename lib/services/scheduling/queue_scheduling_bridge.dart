@@ -1,9 +1,11 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../../core/errors/error_classification.dart';
-import '../../core/task/task_cancellation.dart';
+import '../../models/agent/agent_models.dart';
 import '../../models/scheduled_task_run.dart';
 import '../../models/task/task_record.dart';
+import '../agents/agent_orchestrator.dart';
+import '../collectors/cancellable_content_fetcher.dart';
 import '../collectors/collector_interface.dart';
 import '../policies/budget_reservation_service.dart';
 import '../repositories/schedule_repository.dart';
@@ -16,26 +18,6 @@ import '../task/task_recovery_service.dart';
 import 'scheduled_collection_runner.dart';
 import 'subscription_scheduler.dart';
 
-/// 把取消信号传播到每一次 HTTP 取数，保证取消后不再启动新请求。
-class CancellableContentFetcher implements ContentFetcher {
-  CancellableContentFetcher(this._inner, this.token);
-
-  final ContentFetcher _inner;
-  final TaskCancellationToken token;
-
-  @override
-  Future<HttpPayload> fetch(
-    Uri uri, {
-    int maxBytes = SafeContentFetcher.defaultMaxBytes,
-    Duration timeout = SafeContentFetcher.defaultTimeout,
-  }) async {
-    token.throwIfCancelled();
-    final payload = await _inner.fetch(uri, maxBytes: maxBytes, timeout: timeout);
-    token.throwIfCancelled();
-    return payload;
-  }
-}
-
 /// P3.1-D 桥接：把订阅调度与手动采集统一投递到 [TaskOrchestrator]。
 class QueueSchedulingBridge {
   QueueSchedulingBridge({
@@ -43,6 +25,7 @@ class QueueSchedulingBridge {
     required this.orchestrator,
     ContentFetcher? fetcher,
     DateTime Function()? clock,
+    this.agentOrchestrator,
     this.retryDelay = const Duration(minutes: 5),
     this.maxAttempts = 2,
   })  : _fetcher = fetcher ?? SafeContentFetcher(),
@@ -77,6 +60,10 @@ class QueueSchedulingBridge {
 
   late final SubscriptionScheduler scheduler;
   late final TaskRecoveryService recovery;
+
+  /// 生产组装注入的 Agent 批次编排器；为 null 时不注册 agentSearchBatch 处理器，
+  /// 该类型任务将被 TaskExecutor 明确判为「未注册的任务类型」，不会静默忽略。
+  final AgentOrchestrator? agentOrchestrator;
 
   void _registerHandlers(ScheduledCollectionRunner runner) {
     orchestrator.register(
@@ -121,14 +108,18 @@ class QueueSchedulingBridge {
         );
       }
       progress('采集来源 ${cmd.sourceId}');
+      final endpointId = cmd.payload['endpointId'] as String?;
       final result = await runner.run(
         ScheduleExecutionContext(
           subscriptionId: subscriptionId,
           sourceId: cmd.sourceId,
           trigger: TaskRunTrigger.manual,
-          now: _clock().toUtc(),
+          now: DateTime.tryParse('${cmd.payload['scheduledAt'] ?? ''}')
+                  ?.toUtc() ??
+              _clock().toUtc(),
         ),
         fetcherOverride: CancellableContentFetcher(_fetcher, token),
+        endpointId: endpointId,
       );
       token.throwIfCancelled();
       return TaskOutcome(
@@ -137,12 +128,70 @@ class QueueSchedulingBridge {
         result: result,
       );
     });
+
+    final agentOrch = agentOrchestrator;
+    if (agentOrch != null) {
+      orchestrator.register(
+        TaskType.agentSearchBatch,
+        (cmd, token, progress) async {
+          final query = cmd.payload['query'] as String? ?? '';
+          final providerId = cmd.payload['providerId'] as String?;
+          final scope = _scopeOf(cmd.payload['scope'] as Map<String, Object?>?);
+          progress('Agent 搜索：$query');
+          final result = await agentOrch.run(
+            query: query,
+            scope: scope,
+            taskId: cmd.taskId,
+            providerId: providerId,
+            externalToken: token,
+            onBatchCreated: (id) => progress('批次 $id 已创建'),
+          );
+          token.throwIfCancelled();
+          return TaskOutcome(
+            status: _mapAgentStatus(result.status),
+            error: result.error,
+            result: result,
+            summary: {
+              'inserted': result.collectedArticleIds.length,
+              'candidates': result.candidates.length,
+              'validCandidates': result.validCandidates,
+              'successfulWorkers': result.successfulWorkers,
+              'failedWorkers': result.failedWorkers,
+            },
+          );
+        },
+      );
+    }
+  }
+
+  static SearchScope _scopeOf(Map<String, Object?>? raw) {
+    if (raw == null) return const SearchScope();
+    DateTime? parseDate(Object? v) => DateTime.tryParse('$v')?.toUtc();
+    return SearchScope(
+      categories:
+          (raw['categories'] as List?)?.whereType<String>().toList() ??
+              const [],
+      since: raw['since'] == null ? null : parseDate(raw['since']),
+      until: raw['until'] == null ? null : parseDate(raw['until']),
+      language: raw['language'] as String?,
+      region: raw['region'] as String?,
+      maxResults: (raw['maxResults'] as num?)?.toInt() ?? 30,
+      maxWorkers: (raw['maxWorkers'] as num?)?.toInt() ?? 4,
+      qualityThreshold: (raw['qualityThreshold'] as num?)?.toDouble() ?? 0,
+    );
   }
 
   TaskStatus _mapStatus(TaskRunStatus status) => switch (status) {
     TaskRunStatus.completed => TaskStatus.completed,
     TaskRunStatus.partialSuccess => TaskStatus.partialSuccess,
     TaskRunStatus.cancelled => TaskStatus.cancelled,
+    _ => TaskStatus.failed,
+  };
+
+  TaskStatus _mapAgentStatus(AgentBatchStatus status) => switch (status) {
+    AgentBatchStatus.completed => TaskStatus.completed,
+    AgentBatchStatus.partialSuccess => TaskStatus.partialSuccess,
+    AgentBatchStatus.cancelled => TaskStatus.cancelled,
     _ => TaskStatus.failed,
   };
 }

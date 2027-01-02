@@ -4,7 +4,10 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../core/errors/error_classification.dart';
 import '../../core/log.dart';
+import '../../core/task/dio_cancellation.dart';
+import '../../core/task/task_cancellation.dart';
 import '../../models/raw_article.dart';
 import '../../models/source_endpoint.dart';
 import '../extraction/content_normalizer.dart';
@@ -57,11 +60,15 @@ class HttpPayload {
 }
 
 /// 可注入的 HTTP 取数器：生产用 [SafeContentFetcher]，单测用 Mock。
+///
+/// [token] 为 P9.1 新增的可选取消信号；实现者应把它映射到真实 HTTP 取消能力
+/// （如 Dio CancelToken），并在底层中止后调用 [TaskCancellationToken.confirmStopped]。
 abstract class ContentFetcher {
   Future<HttpPayload> fetch(
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   });
 }
 
@@ -90,7 +97,9 @@ class SafeContentFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = defaultMaxBytes,
     Duration timeout = defaultTimeout,
+    TaskCancellationToken? token,
   }) async {
+    token?.throwIfCancelled();
     Uri safe;
     try {
       safe = _policy.validateStructure(uri.toString());
@@ -99,72 +108,108 @@ class SafeContentFetcher implements ContentFetcher {
     }
     final limit = maxBytes.clamp(1, hardMaxBytes);
     return AppLog.trace(Layers.net, 'SafeContentFetcher.fetch', () async {
-      final Response<ResponseBody> response;
+      final cancellation = token == null ? null : DioCancellationHandle(token);
       try {
-        response = await _dio.get<ResponseBody>(
-          safe.toString(),
-          options: Options(
-            responseType: ResponseType.stream,
-            followRedirects: false,
-            receiveTimeout: timeout,
-            sendTimeout: timeout,
-            connectTimeout: timeout,
-            validateStatus: (status) =>
-                status != null && status >= 200 && status < 300,
-          ),
-        );
-      } on DioException catch (e) {
-        throw CollectionFetchException('下载失败：${e.message ?? e.type.name}');
-      }
-      if (response.statusCode != null &&
-          response.statusCode! >= 300 &&
-          response.statusCode! < 400) {
-        throw const CollectionFetchException('目标返回重定向，采集器不跟随重定向');
-      }
-      final stream = response.data?.stream;
-      if (stream == null) {
-        throw const CollectionFetchException('响应体为空');
-      }
-      final bytes = BytesBuilder(copy: false);
-      final done = Completer<void>();
-      late final StreamSubscription<Uint8List> subscription;
-      subscription = stream.listen(
-        (chunk) async {
-          final remaining = limit - bytes.length;
-          if (remaining <= 0) {
-            await subscription.cancel();
-            if (!done.isCompleted) {
-              done.completeError(const CollectionFetchException('响应体超过大小上限'));
-            }
-            return;
-          }
-          bytes.add(
-            chunk.length > remaining
-                ? Uint8List.sublistView(chunk, 0, remaining)
-                : chunk,
+        final Response<ResponseBody> response;
+        try {
+          response = await _dio.get<ResponseBody>(
+            safe.toString(),
+            cancelToken: cancellation?.cancelToken,
+            options: Options(
+              responseType: ResponseType.stream,
+              followRedirects: false,
+              receiveTimeout: timeout,
+              sendTimeout: timeout,
+              connectTimeout: timeout,
+              validateStatus: (status) =>
+                  status != null && status >= 200 && status < 300,
+            ),
           );
-          if (bytes.length >= limit) {
-            await subscription.cancel();
-            if (!done.isCompleted) {
-              done.completeError(const CollectionFetchException('响应体超过大小上限'));
-            }
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel) {
+            token?.confirmStopped();
+            throw const TaskCancelledSignal();
           }
-        },
-        onError: (Object error, StackTrace stack) {
-          if (!done.isCompleted) done.completeError(error, stack);
-        },
-        onDone: () {
-          if (!done.isCompleted) done.complete();
-        },
-        cancelOnError: true,
-      );
-      await done.future.timeout(timeout);
-      return HttpPayload(
-        uri: safe,
-        bytes: bytes.takeBytes(),
-        contentType: response.headers.value('content-type'),
-        statusCode: response.statusCode ?? 200,
-      );
+          throw CollectionFetchException('下载失败：${e.message ?? e.type.name}');
+        }
+        if (response.statusCode != null &&
+            response.statusCode! >= 300 &&
+            response.statusCode! < 400) {
+          throw const CollectionFetchException('目标返回重定向，采集器不跟随重定向');
+        }
+        final stream = response.data?.stream;
+        if (stream == null) {
+          throw const CollectionFetchException('响应体为空');
+        }
+        final bytes = BytesBuilder(copy: false);
+        final done = Completer<void>();
+        late final StreamSubscription<Uint8List> subscription;
+        subscription = stream.listen(
+          (chunk) async {
+            if (token?.isCancelled ?? false) {
+              await subscription.cancel();
+              token?.confirmStopped();
+              if (!done.isCompleted) {
+                done.completeError(const TaskCancelledSignal());
+              }
+              return;
+            }
+            final remaining = limit - bytes.length;
+            if (remaining <= 0) {
+              await subscription.cancel();
+              if (!done.isCompleted) {
+                done.completeError(const CollectionFetchException('响应体超过大小上限'));
+              }
+              return;
+            }
+            bytes.add(
+              chunk.length > remaining
+                  ? Uint8List.sublistView(chunk, 0, remaining)
+                  : chunk,
+            );
+            if (bytes.length >= limit) {
+              await subscription.cancel();
+              if (!done.isCompleted) {
+                done.completeError(const CollectionFetchException('响应体超过大小上限'));
+              }
+            }
+          },
+          onError: (Object error, StackTrace stack) {
+            if (error is DioException && error.type == DioExceptionType.cancel) {
+              token?.confirmStopped();
+              if (!done.isCompleted) {
+                done.completeError(const TaskCancelledSignal(), stack);
+              }
+              return;
+            }
+            if (!done.isCompleted) done.completeError(error, stack);
+          },
+          onDone: () {
+            if (!done.isCompleted) done.complete();
+          },
+          cancelOnError: true,
+        );
+        try {
+          await done.future.timeout(timeout);
+        } on TaskCancelledSignal {
+          rethrow;
+        } catch (e) {
+          if (token?.isCancelled ?? false) {
+            token!.confirmStopped();
+            throw const TaskCancelledSignal();
+          }
+          rethrow;
+        }
+        token?.throwIfCancelled();
+        return HttpPayload(
+          uri: safe,
+          bytes: bytes.takeBytes(),
+          contentType: response.headers.value('content-type'),
+          statusCode: response.statusCode ?? 200,
+        );
+      } finally {
+        cancellation?.dispose();
+      }
     }, detail: safe.host);
   }
 }

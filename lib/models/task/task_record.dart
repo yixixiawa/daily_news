@@ -18,28 +18,51 @@ enum TaskType {
   );
 }
 
-/// 受控任务状态（§5.8 状态机的顶层部分）。
+/// 受控任务状态（§5.8 状态机 / P9.1 §3.5）。
+///
+/// `cancel_requested`、`timeout_requested`、`timed_out`、`needs_review` 为 P9.1
+/// 内存态细分状态；数据库 CHECK 约束只接受 8 个既有值，落库由
+/// [persistenceValue] 映射，不修改历史迁移、旧数据可读。
 enum TaskStatus {
   pending('pending'),
   queued('queued'),
   running('running'),
+  cancelRequested('cancel_requested'),
+  timeoutRequested('timeout_requested'),
   completed('completed'),
   partialSuccess('partial_success'),
   failed('failed'),
   cancelled('cancelled'),
-  interrupted('interrupted');
+  timedOut('timed_out'),
+  interrupted('interrupted'),
+  needsReview('needs_review');
 
   const TaskStatus(this.value);
   final String value;
+
+  /// 落库值：严格兼容 v11 `task_records.status` 的 CHECK 约束。
+  String get persistenceValue => switch (this) {
+    TaskStatus.cancelRequested => 'running',
+    TaskStatus.timeoutRequested => 'running',
+    TaskStatus.timedOut => 'failed',
+    TaskStatus.needsReview => 'interrupted',
+    _ => value,
+  };
 
   bool get isTerminal =>
       this == TaskStatus.completed ||
       this == TaskStatus.partialSuccess ||
       this == TaskStatus.failed ||
       this == TaskStatus.cancelled ||
-      this == TaskStatus.interrupted;
+      this == TaskStatus.timedOut ||
+      this == TaskStatus.interrupted ||
+      this == TaskStatus.needsReview;
 
-  bool get isActive => this == TaskStatus.queued || this == TaskStatus.running;
+  bool get isActive =>
+      this == TaskStatus.queued ||
+      this == TaskStatus.running ||
+      this == TaskStatus.cancelRequested ||
+      this == TaskStatus.timeoutRequested;
 
   static TaskStatus from(String value) => TaskStatus.values.firstWhere(
     (s) => s.value == value,
@@ -117,6 +140,8 @@ class TaskRecord {
     this.error,
     this.resultSummary = const {},
     this.result,
+    this.attemptId,
+    this.payload = const {},
     required this.createdAt,
     this.startedAt,
     this.finishedAt,
@@ -137,6 +162,12 @@ class TaskRecord {
 
   /// 本次执行的内存态业务结果（不落库），供提交方直接取回强类型结果。
   final Object? result;
+
+  /// 当前执行尝试 ID（P9.1 §3.6，每次尝试独立，不落库）。
+  final String? attemptId;
+
+  /// 原始命令载荷（内存态，用于按类型安全恢复，不落库）。
+  final Map<String, Object?> payload;
   final DateTime createdAt;
   final DateTime? startedAt;
   final DateTime? finishedAt;
@@ -150,13 +181,14 @@ class TaskRecord {
     subscriptionId: command.subscriptionId,
     sourceId: command.sourceId,
     maxAttempts: command.maxAttempts,
+    payload: command.payload,
     createdAt: command.createdAt,
   );
 
   Map<String, Object?> toMap() => {
     'task_id': taskId,
     'task_type': type.value,
-    'status': status.value,
+    'status': status.persistenceValue,
     'dedupe_key': dedupeKey,
     'priority': priority,
     'subscription_id': subscriptionId,
@@ -201,6 +233,8 @@ class TaskRecord {
     String? error,
     Map<String, Object?>? resultSummary,
     Object? result,
+    String? attemptId,
+    Map<String, Object?>? payload,
     DateTime? startedAt,
     DateTime? finishedAt,
     bool clearError = false,
@@ -218,6 +252,8 @@ class TaskRecord {
     error: clearError ? null : (error ?? this.error),
     resultSummary: resultSummary ?? this.resultSummary,
     result: result ?? this.result,
+    attemptId: attemptId ?? this.attemptId,
+    payload: payload ?? this.payload,
     createdAt: createdAt,
     startedAt: startedAt ?? this.startedAt,
     finishedAt: finishedAt ?? this.finishedAt,

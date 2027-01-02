@@ -1,3 +1,4 @@
+import '../../core/task/task_cancellation.dart';
 import '../../models/task/task_record.dart';
 import '../repositories/task_repository.dart';
 import 'task_executor.dart';
@@ -24,10 +25,21 @@ class TaskOrchestrator {
   Future<TaskRecord> submitAndWait(TaskCommand command) =>
       queue.submit(command);
 
-  bool cancel(String taskId) => queue.cancel(taskId);
+  Future<bool> cancel(
+    String taskId, {
+    TaskCancelReason reason = TaskCancelReason.user,
+  }) =>
+      queue.cancel(taskId, reason: reason);
 
-  void cancelSubscription(String subscriptionId) =>
+  Future<void> cancelSubscription(String subscriptionId) =>
       queue.cancelSubscription(subscriptionId);
+
+  Future<void> close({bool cancelRunning = false}) =>
+      queue.close(cancelRunning: cancelRunning);
+
+  Future<bool> drain({Duration? timeout}) => queue.drain(timeout: timeout);
+
+  void dispose() => queue.dispose();
 
   List<TaskViewState> get activeTasks => queue.activeTasks;
 }

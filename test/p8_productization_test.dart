@@ -276,7 +276,9 @@ void main() {
 
     final backup = await service.exportBackupJson();
     final decoded = jsonDecode(backup) as Map<String, dynamic>;
-    expect(decoded['format'], 'daily_news_backup_v1');
+    expect(decoded['format'], 'daily_news_backup');
+    expect(decoded['formatVersion'], 2);
+    expect(decoded['checksum'], isA<String>());
     expect((decoded['tables'] as Map)['raw_articles'], hasLength(1));
 
     final news = await service.exportNewsJson();

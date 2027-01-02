@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:daily_news/core/task/task_cancellation.dart';
 import 'package:daily_news/models/raw_article.dart';
 import 'package:daily_news/models/source_endpoint.dart';
 import 'package:daily_news/services/collectors/collector_interface.dart';
@@ -25,6 +26,7 @@ class FixtureFetcher implements ContentFetcher {
     Uri uri, {
     int maxBytes = SafeContentFetcher.defaultMaxBytes,
     Duration timeout = SafeContentFetcher.defaultTimeout,
+    TaskCancellationToken? token,
   }) async {
     requests++;
     final body = pages[uri.toString()];
