@@ -10,6 +10,9 @@ class BudgetRepository {
 
   final Database _db;
 
+  /// 供事务级预算预留服务使用（不向 UI 暴露原始数据库句柄）。
+  Database get database => _db;
+
   Future<List<ResourceBudget>> getAll() async {
     final rows = await _db.query('resource_budgets', orderBy: 'created_at ASC');
     return rows.map(ResourceBudget.fromMap).toList();

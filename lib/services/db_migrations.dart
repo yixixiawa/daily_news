@@ -1,4 +1,4 @@
-/// 数据库版本迁移脚本（v1 → v9）
+/// 数据库版本迁移脚本（v1 → v10）
 ///
 /// 独立成文件的原因：
 /// 1. 便于运维在 `db/migrations.sql` 之外对照查看；
@@ -354,7 +354,315 @@ const Map<int, List<String>> kMigrations = {
     '''CREATE INDEX idx_scheduled_task_runs_subscription
        ON scheduled_task_runs(subscription_id, started_at)''',
   ],
+  // v10（P4）：AI 编译模板与编译运行记录。
+  // 日报只保存最终结果；本次编译用了哪些原始文章、哪个模板、哪个模型、
+  // 消耗多少 Token、哪些模型输出被拒绝，统一记录在 editorial_runs，
+  // 通过 daily_reports.editorial_run_id 关联，保证每条内容可追溯。
+  10: [
+    '''
+    CREATE TABLE editorial_templates (
+      template_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      system_prompt TEXT NOT NULL DEFAULT '',
+      output_schema TEXT NOT NULL DEFAULT '',
+      max_output_items INTEGER NOT NULL DEFAULT 15,
+      max_output_tokens INTEGER NOT NULL DEFAULT 2000,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      is_builtin INTEGER NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
+    )''',
+    '''
+    CREATE TABLE editorial_runs (
+      run_id TEXT PRIMARY KEY,
+      subscription_id TEXT,
+      template_id TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      cache_key TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('pending','running','completed','failed',
+        'rejected','budget_exceeded','cancelled')),
+      article_fingerprint TEXT NOT NULL DEFAULT '',
+      prompt_version TEXT NOT NULL DEFAULT '',
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      article_count INTEGER NOT NULL DEFAULT 0,
+      output_count INTEGER NOT NULL DEFAULT 0,
+      rejected_count INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      warnings TEXT NOT NULL DEFAULT '[]',
+      item_trace TEXT NOT NULL DEFAULT '[]',
+      report_id INTEGER,
+      report_date TEXT,
+      created_at DATETIME NOT NULL,
+      finished_at DATETIME,
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE SET NULL
+    )''',
+    '''CREATE INDEX idx_editorial_runs_created ON editorial_runs(created_at)''',
+    '''CREATE INDEX idx_editorial_runs_subscription
+       ON editorial_runs(subscription_id, created_at)''',
+    // 日报与编译记录、订阅方案、模板关联；旧日报这些字段为 NULL，保持兼容。
+    '''ALTER TABLE daily_reports ADD COLUMN editorial_run_id TEXT''',
+    '''ALTER TABLE daily_reports ADD COLUMN subscription_id TEXT''',
+    '''ALTER TABLE daily_reports ADD COLUMN template_id TEXT''',
+  ],
+  // v11（P3.1-B/C + P5-A + P4 偏差对齐）：
+  // 任务运行状态持久化、预算原子预留台账、多标签分类，以及 editorial_runs
+  // 按路线图 §3.7 追加的可追溯列。v1–v10 保持原样不回改。
+  11: [
+    '''CREATE TABLE task_records (
+      task_id TEXT PRIMARY KEY,
+      task_type TEXT NOT NULL CHECK (task_type IN
+        ('source_collection','subscription_collection','editorial_compile','agent_search_batch')),
+      status TEXT NOT NULL CHECK (status IN
+        ('pending','queued','running','completed','partial_success','failed','cancelled','interrupted')),
+      dedupe_key TEXT,
+      priority INTEGER NOT NULL DEFAULT 5,
+      subscription_id TEXT,
+      source_id TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 1,
+      progress_label TEXT NOT NULL DEFAULT '',
+      error TEXT,
+      result_summary TEXT NOT NULL DEFAULT '{}',
+      created_at DATETIME NOT NULL,
+      started_at DATETIME,
+      finished_at DATETIME
+    )''',
+    '''CREATE INDEX idx_task_records_status_created ON task_records(status, created_at)''',
+    '''CREATE INDEX idx_task_records_type_created ON task_records(task_type, created_at)''',
+    '''CREATE INDEX idx_task_records_subscription ON task_records(subscription_id, created_at)''',
+    '''CREATE UNIQUE INDEX idx_task_records_dedupe_active
+       ON task_records(dedupe_key)
+       WHERE dedupe_key IS NOT NULL AND dedupe_key <> ''
+         AND status IN ('pending','queued','running')''',
+    '''CREATE TABLE budget_reservations (
+      reservation_id TEXT PRIMARY KEY,
+      budget_id TEXT NOT NULL,
+      usage_date TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      amount REAL NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('reserved','consumed','released','expired')),
+      batch_id TEXT,
+      worker_key TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at DATETIME NOT NULL,
+      resolved_at DATETIME,
+      FOREIGN KEY (budget_id) REFERENCES resource_budgets(budget_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_budget_reservations_active
+       ON budget_reservations(budget_id, usage_date, status)''',
+    '''CREATE INDEX idx_budget_reservations_batch ON budget_reservations(batch_id)''',
+    '''CREATE TABLE news_categories (
+      category_id TEXT PRIMARY KEY,
+      parent_id TEXT,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      origin TEXT NOT NULL CHECK (origin IN ('system','user')),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      FOREIGN KEY (parent_id) REFERENCES news_categories(category_id) ON DELETE RESTRICT
+    )''',
+    '''CREATE INDEX idx_news_categories_parent_sort ON news_categories(parent_id, sort_order)''',
+    '''CREATE TABLE article_categories (
+      article_id TEXT NOT NULL,
+      category_id TEXT NOT NULL,
+      confidence REAL,
+      classification_source TEXT NOT NULL
+        CHECK (classification_source IN ('rule','llm','agent','manual')),
+      classifier_version TEXT,
+      is_manual INTEGER NOT NULL DEFAULT 0,
+      classified_at DATETIME NOT NULL,
+      PRIMARY KEY (article_id, category_id),
+      FOREIGN KEY (article_id) REFERENCES raw_articles(article_id) ON DELETE CASCADE,
+      FOREIGN KEY (category_id) REFERENCES news_categories(category_id) ON DELETE RESTRICT
+    )''',
+    '''CREATE INDEX idx_article_categories_category_time
+       ON article_categories(category_id, classified_at)''',
+    '''ALTER TABLE editorial_runs ADD COLUMN task_id TEXT''',
+    '''ALTER TABLE editorial_runs ADD COLUMN input_article_ids_json TEXT NOT NULL DEFAULT '[]' ''',
+    '''ALTER TABLE editorial_runs ADD COLUMN estimated_cost REAL NOT NULL DEFAULT 0''',
+    '''ALTER TABLE editorial_runs ADD COLUMN error_code TEXT''',
+  ],
+  // v12（P6）：多 Agent 搜索批次、Worker 执行尝试与标准化候选结果。
+  // 候选结果独立于 raw_articles；只有经过 Candidate Validator 与
+  // SafeContentFetcher 拿到真实正文后才写入文章事实层。
+  12: [
+    '''CREATE TABLE agent_task_batches (
+      batch_id TEXT PRIMARY KEY,
+      task_id TEXT,
+      query TEXT NOT NULL,
+      search_scope_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL CHECK (status IN
+        ('pending','planning','searching','collecting','editorial','completed',
+         'partial_success','failed','cancelling','cancelled','interrupted')),
+      max_results INTEGER NOT NULL DEFAULT 30,
+      max_workers INTEGER NOT NULL DEFAULT 5,
+      budget_snapshot_json TEXT NOT NULL DEFAULT '{}',
+      total_candidates INTEGER NOT NULL DEFAULT 0,
+      successful_workers INTEGER NOT NULL DEFAULT 0,
+      failed_workers INTEGER NOT NULL DEFAULT 0,
+      started_at DATETIME,
+      finished_at DATETIME,
+      created_at DATETIME NOT NULL
+    )''',
+    '''CREATE INDEX idx_agent_batches_status_created ON agent_task_batches(status, created_at)''',
+    '''CREATE INDEX idx_agent_batches_task ON agent_task_batches(task_id)''',
+    '''CREATE TABLE agent_task_runs (
+      run_id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      worker_key TEXT NOT NULL,
+      provider_id TEXT,
+      query TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN
+        ('pending','queued','running','completed','partial_success','failed',
+         'cancelled','interrupted')),
+      attempt INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 2,
+      result_count INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      estimated_cost REAL NOT NULL DEFAULT 0,
+      error_code TEXT,
+      error_message TEXT,
+      started_at DATETIME,
+      finished_at DATETIME,
+      created_at DATETIME NOT NULL,
+      UNIQUE (batch_id, worker_key, attempt),
+      FOREIGN KEY (batch_id) REFERENCES agent_task_batches(batch_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_agent_runs_batch_status ON agent_task_runs(batch_id, status)''',
+    '''CREATE TABLE agent_search_results (
+      result_id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      provider_id TEXT NOT NULL,
+      query TEXT NOT NULL,
+      title TEXT NOT NULL,
+      url TEXT NOT NULL,
+      canonical_url TEXT,
+      snippet TEXT,
+      published_at DATETIME,
+      rank INTEGER,
+      validation_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (validation_status IN ('pending','valid','rejected','collected','failed')),
+      article_id TEXT,
+      created_at DATETIME NOT NULL,
+      FOREIGN KEY (batch_id) REFERENCES agent_task_batches(batch_id) ON DELETE CASCADE,
+      FOREIGN KEY (run_id) REFERENCES agent_task_runs(run_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_agent_results_batch_created ON agent_search_results(batch_id, created_at)''',
+    '''CREATE INDEX idx_agent_results_canonical ON agent_search_results(canonical_url)''',
+    '''CREATE INDEX idx_agent_results_article ON agent_search_results(article_id)''',
+    '''CREATE UNIQUE INDEX idx_agent_results_idempotent
+       ON agent_search_results(batch_id, provider_id, canonical_url)
+       WHERE canonical_url IS NOT NULL AND canonical_url <> '' ''',
+  ],
+  // v13（P7）：事件级聚合、可解释质量评分与合并/拆分审计。
+  // 事件聚合只新增关联，绝不删除或改写 raw_articles；
+  // 文章级去重由 canonical_url / content_hash 保证，事件级聚合保留多篇不同报道。
+  13: [
+    '''CREATE TABLE news_events (
+      event_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      event_time DATETIME,
+      first_seen_at DATETIME NOT NULL,
+      last_seen_at DATETIME NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active','merged','archived')),
+      merge_version TEXT NOT NULL DEFAULT 'v1',
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
+    )''',
+    '''CREATE INDEX idx_news_events_status_time ON news_events(status, event_time)''',
+    '''CREATE TABLE event_articles (
+      event_id TEXT NOT NULL,
+      article_id TEXT NOT NULL,
+      relation_type TEXT NOT NULL DEFAULT 'coverage'
+        CHECK (relation_type IN ('primary','coverage','related','duplicate')),
+      match_confidence REAL,
+      match_source TEXT NOT NULL DEFAULT 'rule'
+        CHECK (match_source IN ('rule','model','user')),
+      created_at DATETIME NOT NULL,
+      PRIMARY KEY (event_id, article_id),
+      FOREIGN KEY (event_id) REFERENCES news_events(event_id) ON DELETE CASCADE,
+      FOREIGN KEY (article_id) REFERENCES raw_articles(article_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_event_articles_article ON event_articles(article_id)''',
+    '''CREATE TABLE article_quality_scores (
+      article_id TEXT PRIMARY KEY,
+      quality_score REAL NOT NULL,
+      relevance_score REAL NOT NULL DEFAULT 0,
+      freshness_score REAL NOT NULL DEFAULT 0,
+      source_score REAL NOT NULL DEFAULT 0,
+      completeness_score REAL NOT NULL DEFAULT 0,
+      independent_source_count INTEGER NOT NULL DEFAULT 0,
+      event_importance_score REAL NOT NULL DEFAULT 0,
+      category_confidence REAL NOT NULL DEFAULT 0,
+      user_feedback_score REAL NOT NULL DEFAULT 0,
+      breakdown_json TEXT NOT NULL DEFAULT '{}',
+      scoring_version TEXT NOT NULL,
+      scored_at DATETIME NOT NULL,
+      FOREIGN KEY (article_id) REFERENCES raw_articles(article_id) ON DELETE CASCADE
+    )''',
+    '''CREATE INDEX idx_quality_scores_value ON article_quality_scores(quality_score)''',
+    '''CREATE TABLE event_merge_audits (
+      audit_id TEXT PRIMARY KEY,
+      source_event_id TEXT NOT NULL,
+      target_event_id TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('merge','split','undo')),
+      reason TEXT,
+      actor TEXT NOT NULL CHECK (actor IN ('user','system','model')),
+      created_at DATETIME NOT NULL
+    )''',
+    '''CREATE INDEX idx_event_audits_created ON event_merge_audits(created_at)''',
+  ],
+  // v14（P8）：分类订阅 / 实体订阅与任务可观测性指标。
+  // 订阅升级只追加关系表与列，删除订阅仅级联删除关系，不影响共享来源与原始文章。
+  14: [
+    '''ALTER TABLE subscription_profiles ADD COLUMN min_quality_score REAL NOT NULL DEFAULT 0''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN since_hours INTEGER NOT NULL DEFAULT 0''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN max_push_per_day INTEGER NOT NULL DEFAULT 20''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]' ''',
+    '''ALTER TABLE subscription_profiles ADD COLUMN events_json TEXT NOT NULL DEFAULT '[]' ''',
+    '''CREATE TABLE subscription_categories (
+      subscription_id TEXT NOT NULL,
+      category_id TEXT NOT NULL,
+      created_at DATETIME NOT NULL,
+      PRIMARY KEY (subscription_id, category_id),
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE,
+      FOREIGN KEY (category_id) REFERENCES news_categories(category_id) ON DELETE RESTRICT
+    )''',
+    '''CREATE INDEX idx_sub_categories_category ON subscription_categories(category_id)''',
+    '''CREATE TABLE subscription_entities (
+      subscription_id TEXT NOT NULL,
+      entity TEXT NOT NULL,
+      entity_type TEXT NOT NULL DEFAULT 'keyword'
+        CHECK (entity_type IN ('keyword','entity','project','event')),
+      created_at DATETIME NOT NULL,
+      PRIMARY KEY (subscription_id, entity, entity_type),
+      FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE CASCADE
+    )''',
+    '''CREATE TABLE task_metrics (
+      metric_id TEXT PRIMARY KEY,
+      batch_id TEXT,
+      stage TEXT NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      download_bytes INTEGER NOT NULL DEFAULT 0,
+      search_requests INTEGER NOT NULL DEFAULT 0,
+      dedupe_count INTEGER NOT NULL DEFAULT 0,
+      classification_failures INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL,
+      FOREIGN KEY (batch_id) REFERENCES agent_task_batches(batch_id) ON DELETE SET NULL
+    )''',
+    '''CREATE INDEX idx_task_metrics_created ON task_metrics(created_at)''',
+  ],
 };
 
 /// 当前数据库版本（与 [kMigrations] 的最大键保持一致）
-const int kDbVersion = 9;
+const int kDbVersion = 14;

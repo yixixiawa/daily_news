@@ -1,17 +1,17 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
 import '../core/log.dart';
 import '../models/daily_report.dart';
+import '../models/editorial_run.dart';
 import '../models/keyword_suggestion.dart';
 import '../models/llm_provider.dart';
 import 'api_key_service.dart';
 import 'database_service.dart';
 import 'domain_security_service.dart';
+import 'editorial/editorial_engine.dart';
 import 'llm_client.dart';
 
 /// 日报生成进度步骤
@@ -42,13 +42,14 @@ class ReportGenerationStep {
   bool get done => report != null;
 }
 
-/// AI 日报生成服务
+/// AI 日报生成服务（P4 起为 EditorialEngine 的流式门面）
 ///
-/// 通过用户在「设置 → 第三方 API Key」中配置的服务商（DeepSeek / Kimi / 智谱 等
-/// OpenAI 兼容接口）生成个性化日报。所有请求经 [LlmClient] 统一走域名白名单校验。
+/// 不再根据关键词让模型凭空生成新闻：必须先通过信息源真实采集原始文章，
+/// 再由 [EditorialEngine] 按「筛选 → 事件合并 → 排序 → 预算 → 提示词 →
+/// 模型 → 校验 → 日报」的流程编译。没有原始文章时直接返回明确错误。
 ///
-/// 安全：API Key 不在此处落地，仅在使用时从 [ApiKeyService] 内存读取，注入请求头后
-/// 随请求释放，不进日志。
+/// 保留：LLM 调用、重试机制、离线兜底、进度、缓存（缓存已移入引擎）。
+/// 安全：API Key 不在此处落地，仅在使用时从 [ApiKeyService] 内存读取。
 class AiService {
   AiService._();
   static final AiService instance = AiService._();
@@ -57,161 +58,150 @@ class AiService {
 
   /// 生成当日个性化日报（流式进度）
   ///
-  /// 顺序：准备 →（智能缓存命中则直接秒出）→ 生成 → 解析去重 → 完成。
-  /// [forceRefresh] 为 true 时跳过缓存，强制重新调用 LLM 生成（"重新生成"用）。
-  /// 命中白名单的已配服务商域名才允许访问。
-  ///
-  /// 已移除原先按关键词逐个等待 280ms 的模拟检索进度。当前关键词仍作为
-  /// 传统 Prompt 输入；P4 将把 AiService 重构为基于真实采集原始文章编译。
+  /// [subscriptionId] 指定订阅方案（不传则使用全部启用的信息源/入口）；
+  /// [templateId] 指定编译模板（不传则用订阅绑定的模板或默认「新闻简报」）。
+  /// [forceRefresh] 为 true 时跳过缓存，强制重新调用 LLM 编译。
   Stream<ReportGenerationStep> generateDailyReportStream({
     required List<String> keywords,
     Map<String, int> feedbackContext = const {},
     bool forceRefresh = false,
-  }) async* {
+    String? subscriptionId,
+    String? templateId,
+  }) {
     AppLog.enter(
       Layers.ai,
       'generateDailyReportStream',
-      '关键词 ${keywords.length} · forceRefresh=$forceRefresh',
+      '关键词 ${keywords.length} · forceRefresh=$forceRefresh '
+          '· sub=${subscriptionId ?? '-'} · tpl=${templateId ?? '-'}',
     );
-    if (keywords.isEmpty) {
-      AppLog.warn(Layers.ai, 'generateDailyReportStream 关键词为空');
-      yield const ReportGenerationStep(
-        stage: '请先添加至少一个关注关键词',
-        current: 0,
-        total: 1,
-        isError: true,
-        errorMessage: '关键词为空，无法生成日报',
-      );
-      return;
-    }
+    final controller = StreamController<ReportGenerationStep>();
+    const total = 6;
+    var current = 0;
 
-    final total = 3; // 准备 + 生成 + 解析去重（无模拟检索步骤）
-    var cur = 0;
-    yield ReportGenerationStep(
-      stage: '正在准备生成环境…',
-      current: ++cur,
-      total: total,
-    );
-
-    final config = await ApiKeyService.instance.load();
-    if (config == null || !config.hasKey) {
-      AppLog.warn(Layers.ai, 'generateDailyReportStream 未配置 API Key');
-      yield ReportGenerationStep(
-        stage: '尚未配置 AI 服务',
-        current: cur,
-        total: total,
-        isError: true,
-        errorMessage: '请前往「设置 → 第三方 API Key」填写服务商与密钥',
-      );
-      return;
-    }
-    AppLog.info(Layers.ai, '已加载配置：${config.provider.name} / ${config.model}');
-
-    final today = _today();
-    final cacheKey = _cacheKey(today, keywords, config.model);
-
-    // 智能缓存：相同输入（日期+关键词+模型）直接命中本地缓存，秒出且省 Token
-    if (!forceRefresh) {
-      final cached = await AppLog.trace(Layers.db, 'getCachedReport', () async {
-        return DatabaseService.instance.getCachedReport(cacheKey);
-      }, detail: cacheKey.substring(0, 8));
-      if (cached != null) {
-        AppLog.info(Layers.ai, '命中本地缓存，秒出（未调用 LLM）');
-        yield ReportGenerationStep(
-          stage: '已读取本地缓存 ⚡',
-          current: total,
-          total: total,
-          report: cached,
-          fromCache: true,
+    void emit(String stage, {DailyReport? report, bool fromCache = false}) {
+      current = min(current + 1, total);
+      if (!controller.isClosed) {
+        controller.add(
+          ReportGenerationStep(
+            stage: stage,
+            current: current,
+            total: total,
+            report: report,
+            fromCache: fromCache,
+          ),
         );
-        return;
       }
     }
 
-    // 生成阶段（不伪造检索进度，也不在失败时编造新闻）
-    yield ReportGenerationStep(
-      stage: '正在生成今日日报…',
-      current: ++cur,
-      total: total,
-    );
-    final prompt = _buildPrompt(today, keywords, feedbackContext);
-
-    // 健壮性修复：LlmClient.complete 本身不会登记域名白名单，
-    // 若用户未点过"测试连接"，请求可能被域名安全策略拦截。
-    // 这里在正式调用前确保服务商域名已在白名单内。
-    final host = LlmProvider.hostOf(config.baseUrl);
-    if (host.isNotEmpty) {
-      await DatabaseService.instance.addWhitelistEntry(host);
-      await DomainSecurityService.instance.refreshCache();
+    void emitError(String stage, String message) {
+      if (!controller.isClosed) {
+        controller.add(
+          ReportGenerationStep(
+            stage: stage,
+            current: current,
+            total: total,
+            isError: true,
+            errorMessage: message,
+          ),
+        );
+      }
     }
 
-    String raw;
-    try {
-      raw = await _callWithRetry(
-        () => LlmClient.instance.complete(
-          baseUrl: config.baseUrl,
-          apiKey: config.apiKey,
-          model: config.model,
-          prompt: prompt,
-          maxTokens: 2000,
-          temperature: 0.7,
-        ),
-      );
-    } on DioException catch (e) {
-      AppLog.fail(Layers.ai, 'generateDailyReportStream', e);
-      final msg = e.error is DomainBlockedException
-          ? '请求被域名安全策略拦截，请检查服务商域名白名单'
-          : 'AI 服务调用失败：${e.message ?? e.toString()}';
-      yield ReportGenerationStep(
-        stage: '生成失败',
-        current: cur,
-        total: total,
-        isError: true,
-        errorMessage: msg,
-      );
-      return;
-    } catch (e, st) {
-      AppLog.fail(Layers.ai, 'generateDailyReportStream', e, st);
-      yield ReportGenerationStep(
-        stage: '生成失败',
-        current: cur,
-        total: total,
-        isError: true,
-        errorMessage: 'AI 服务调用失败：$e',
-      );
-      return;
+    Future<void> run() async {
+      try {
+        // 1. 未配置服务时立即给出明确错误（不访问网络、不读取文章）
+        final config = await ApiKeyService.instance.load();
+        if (config == null || !config.hasKey) {
+          AppLog.warn(Layers.ai, 'generateDailyReportStream 未配置 API Key');
+          emitError('尚未配置 AI 服务', '请前往「设置 → 第三方 API Key」填写服务商与密钥');
+          return;
+        }
+        AppLog.info(
+          Layers.ai,
+          '已加载配置：${config.provider.name} / ${config.model}',
+        );
+        emit('正在准备编译环境…');
+
+        // 确保服务商域名已登记白名单，避免请求被安全策略拦截
+        final host = LlmProvider.hostOf(config.baseUrl);
+        if (host.isNotEmpty) {
+          await DatabaseService.instance.addWhitelistEntry(host);
+          await DomainSecurityService.instance.refreshCache();
+        }
+
+        final db = await DatabaseService.instance.database;
+        final engine = EditorialEngine(
+          db: db,
+          modelCall:
+              ({
+                required String systemPrompt,
+                required String userPrompt,
+                required int maxOutputTokens,
+              }) async {
+                final completion = await _callWithRetry(
+                  () => LlmClient.instance.completeDetailed(
+                    baseUrl: config.baseUrl,
+                    apiKey: config.apiKey,
+                    model: config.model,
+                    prompt: userPrompt,
+                    systemPrompt: systemPrompt,
+                    maxTokens: maxOutputTokens,
+                    temperature: 0.4,
+                  ),
+                );
+                return EditorialModelResponse(
+                  text: completion.text,
+                  inputTokens: completion.inputTokens,
+                  outputTokens: completion.outputTokens,
+                );
+              },
+        );
+
+        final outcome = await engine.compile(
+          EditorialRequest(
+            date: _today(),
+            subscriptionId: subscriptionId,
+            templateId: templateId,
+            keywords: keywords,
+            feedbackContext: feedbackContext,
+            forceRefresh: forceRefresh,
+            model: config.model,
+          ),
+          onStage: (stage) => emit(stage),
+        );
+
+        if (outcome.fromCache) {
+          AppLog.info(Layers.ai, '命中本地编译缓存，秒出（未调用 LLM）');
+          emit('已读取本地缓存 ⚡', report: outcome.report, fromCache: true);
+        } else {
+          AppLog.exit(
+            Layers.ai,
+            'generateDailyReportStream',
+            '生成完成：输出 ${outcome.validation?.items.length ?? 0} 条',
+          );
+          emit('生成完成 ☀️', report: outcome.report);
+        }
+      } on EditorialFailure catch (e) {
+        AppLog.warn(Layers.ai, 'generateDailyReportStream 失败：${e.message}');
+        emitError(switch (e.status) {
+          EditorialRunStatus.budgetExceeded => '预算超限',
+          EditorialRunStatus.rejected => '输出被拒绝',
+          _ => '生成失败',
+        }, e.message);
+      } catch (e, st) {
+        AppLog.fail(Layers.ai, 'generateDailyReportStream', e, st);
+        emitError('生成失败', 'AI 服务调用失败：$e');
+      } finally {
+        await controller.close();
+      }
     }
 
-    // 解析 + 去重阶段
-    yield ReportGenerationStep(stage: '正在解析与去重…', current: ++cur, total: total);
-    final report = _parseReport(raw, today, keywords);
-    // 写入智能缓存：相同输入下次秒出（关键词或模型变化则视为新输入重新生成）
-    await AppLog.trace(Layers.db, 'putCachedReport', () async {
-      await DatabaseService.instance.putCachedReport(
-        cacheKey,
-        report,
-        config.model,
-      );
-    });
-    AppLog.exit(Layers.ai, 'generateDailyReportStream', '成功生成日报');
-    yield ReportGenerationStep(
-      stage: '生成完成 ☀️',
-      current: cur,
-      total: total,
-      report: report,
-    );
-  }
-
-  /// 计算日报缓存键：日期 + 排序后的关键词 + 模型，MD5 摘要。
-  /// 决定"相同输入"的定义——关键词/模型改动即视为不同输入，重新生成。
-  String _cacheKey(String date, List<String> keywords, String? model) {
-    final kw = [...keywords]..sort();
-    final base = '$date|${kw.join(',')}|${model ?? ''}';
-    return md5.convert(utf8.encode(base)).toString();
+    unawaited(run());
+    return controller.stream;
   }
 
   /// 带指数退避的重试包装
-  Future<String> _callWithRetry(Future<String> Function() fn) async {
+  Future<T> _callWithRetry<T>(Future<T> Function() fn) async {
     Object? lastErr;
     for (var i = 0; i < maxRetries; i++) {
       try {
@@ -239,116 +229,9 @@ class AiService {
     throw lastErr ?? StateError('unknown error');
   }
 
-  String _buildPrompt(
-    String today,
-    List<String> keywords,
-    Map<String, int> feedback,
-  ) {
-    final buf = StringBuffer()
-      ..writeln('今天是 $today。请基于以下用户关注关键词，生成一份个性化"早晨日报"。')
-      ..writeln('关键词（按兴趣权重降序）：${keywords.join('、')}');
-    if (feedback.isNotEmpty) {
-      final sorted = feedback.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      buf.writeln(
-        '用户近期互动热度（越高越感兴趣）：${sorted.take(8).map((e) => '${e.key}=${e.value}').join('、')}',
-      );
-    }
-    buf.writeln('');
-    buf.writeln('要求：');
-    buf.writeln('1. 只输出一个 JSON 对象，不要任何额外解释或 Markdown 代码块标记；');
-    buf.writeln(
-      '2. 结构：{"title":"标题","summary":"80字内摘要","content":"Markdown正文(用 ## 小标题分段)","sources":["来源或链接"],"keywords":["关键词"]}；',
-    );
-    buf.writeln('3. 内容客观准确、条理清晰；不确定的事实不要编造，可写"暂无可靠来源"。');
-    buf.writeln('4. 使用简体中文。');
-    buf.writeln('5. content 中每条新闻必须写成一行，格式为：');
-    buf.writeln(
-      '   - **不超过 20 字的小标题**：80~150 字的具体内容，写清发生了什么、'
-      '涉及谁、影响是什么，末尾用「（来源：域名）」标注出处，例如「（来源：people.com.cn）」；',
-    );
-    buf.writeln(
-      '   小标题必须是"概括这件事的短语"，不要照抄内容首句，也不要以句号结尾；'
-      '内容部分不得与小标题重复。',
-    );
-    buf.writeln('6. 每个 ## 小节下 2~4 条；sources 数组给出每条对应的完整链接或媒体名，顺序与正文条目一致。');
-    return buf.toString();
-  }
-
-  DailyReport _parseReport(String raw, String date, List<String> keywords) {
-    final json = _extractJson(raw);
-    final map = json is Map ? json : <String, dynamic>{};
-    final contentRaw = (map['content'] as String?) ?? '';
-    // 基于标题 MD5 去重重复小节
-    final content = _dedupeContent(contentRaw);
-    return DailyReport(
-      reportDate: date,
-      title: (map['title'] as String?)?.isNotEmpty == true
-          ? map['title'] as String
-          : '$date 个性化日报',
-      content: content,
-      summary: (map['summary'] as String?) ?? '',
-      sources: List<String>.from(map['sources'] as List? ?? const []),
-      keywords: List<String>.from(map['keywords'] as List? ?? keywords),
-    );
-  }
-
-  /// 从模型文本中提取 JSON（兼容 ```json 代码块 与多余前后文本）
-  dynamic _extractJson(String raw) {
-    var s = raw.trim();
-    final fence = RegExp(r'```(?:json)?\s*([\s\S]*?)```', caseSensitive: false);
-    final m = fence.firstMatch(s);
-    if (m != null) s = m.group(1)!.trim();
-    final start = s.indexOf('{');
-    final end = s.lastIndexOf('}');
-    if (start >= 0 && end > start) s = s.substring(start, end + 1);
-    try {
-      return jsonDecode(s);
-    } catch (_) {
-      // 解析失败时退化为纯文本日报
-      return {
-        'title': '个性化日报',
-        'summary': s.length > 80 ? '${s.substring(0, 80)}…' : s,
-        'content': s,
-        'sources': <String>[],
-        'keywords': <String>[],
-      };
-    }
-  }
-
-  /// 基于标题（## 小节标题）的 MD5 去重，去除重复小节
-  String _dedupeContent(String content) {
-    final lines = content.split('\n');
-    final blocks = <String>[];
-    final seen = <String>{};
-    var current = StringBuffer();
-
-    void flush() {
-      final block = current.toString().trim();
-      if (block.isEmpty) return;
-      final heading = RegExp(r'^##\s+(.*)$', multiLine: true).firstMatch(block);
-      final key = heading != null
-          ? md5
-                .convert(utf8.encode(heading.group(1)!.trim().toLowerCase()))
-                .toString()
-          : 'body';
-      if (seen.contains(key)) return; // 重复标题小节，丢弃
-      seen.add(key);
-      blocks.add(block);
-    }
-
-    for (final line in lines) {
-      if (line.startsWith('## ')) {
-        flush();
-        current = StringBuffer();
-      }
-      current.writeln(line);
-    }
-    flush();
-    return blocks.join('\n\n');
-  }
-
-  /// 离线兜底：基于本地缓存生成"昨日精选 + 近 3 天热门"回顾版日报
+  /// 离线兜底：基于本地历史日报生成"历史回顾"。
+  ///
+  /// 明确标记为历史回顾，不使用 AI 编造实时新闻，也不冒充本次实时采集结果。
   Future<DailyReport> generateOfflineReport() async {
     final db = DatabaseService.instance;
     final today = _today();
@@ -361,13 +244,32 @@ class AiService {
     );
     if (recent.isEmpty) {
       AppLog.exit(Layers.ai, 'generateOfflineReport', '无历史缓存');
+    } else {
+      AppLog.exit(
+        Layers.ai,
+        'generateOfflineReport',
+        '已聚合 ${recent.length} 天历史',
+      );
+    }
+    return buildOfflineReview(today: today, recent: recent);
+  }
+
+  /// 离线回顾日报的纯函数构建（不访问数据库/网络，便于测试）。
+  ///
+  /// 无论有无历史，标题、摘要与正文都明确标记「历史回顾 / 非实时」，
+  /// 不会用模型编造当日新闻。
+  static DailyReport buildOfflineReview({
+    required String today,
+    required List<DailyReport> recent,
+  }) {
+    if (recent.isEmpty) {
       return DailyReport(
         reportDate: today,
-        title: '$today 离线日报',
-        summary: '当前处于离线状态，且暂无历史缓存。',
+        title: '$today 历史回顾（离线）',
+        summary: '当前离线，且本地没有可回顾的历史日报。这不是实时新闻。',
         content:
-            '## 离线提示\n\n当前无法连接网络，且本地没有历史日报缓存。\n\n'
-            '请检查网络连接后下拉刷新，重新生成今日日报。',
+            '## 历史回顾（非实时）\n\n当前离线，且本地没有历史日报缓存，无法提供历史回顾。\n\n'
+            '> 本内容为离线提示，不包含任何实时采集的新闻。联网并采集原始文章后可生成实时日报。',
       );
     }
 
@@ -384,15 +286,15 @@ class AiService {
         .map((r) => '### ${r.reportDate}\n${r.summary}')
         .join('\n\n');
 
-    AppLog.exit(Layers.ai, 'generateOfflineReport', '已聚合 ${recent.length} 天历史');
     return DailyReport(
       reportDate: today,
-      title: '$today 离线回顾日报',
-      summary: '离线模式：已为你聚合昨日精选与近 ${recent.length} 天热门关注。',
+      title: '$today 历史回顾（离线）',
+      summary: '离线模式：以下为本地历史日报回顾，不是本次实时采集结果。',
       content:
-          '## 昨日精选\n\n$yesterdayDigest\n\n'
-          '## 今日要闻（基于你的关注）\n\n$hotBullets\n\n'
-          '---\n\n> 以上为本地缓存回顾。联网后将生成实时个性化日报。',
+          '## 历史回顾（非实时日报）\n\n$yesterdayDigest\n\n'
+          '## 往期关注关键词\n\n$hotBullets\n\n'
+          '---\n\n> 以上为本地历史日报回顾，非实时采集结果，不代表今日新闻。'
+          '联网并完成原始文章采集后将生成实时日报。',
       sources: last.sources,
       keywords: hotKeywords.toList(),
     );
@@ -480,7 +382,6 @@ class AiService {
       '首发',
       '领先',
       '优秀',
-      '利好',
     ];
     const negative = [
       '下跌',
@@ -494,7 +395,6 @@ class AiService {
       '制裁',
       '裁员',
       '衰退',
-      '暴跌',
       '质疑',
       '下调',
       '推迟',

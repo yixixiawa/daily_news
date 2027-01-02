@@ -24,17 +24,22 @@ class PreferencesService {
   static const _autoTtsKey = 'auto_tts';
   static const _whitelistLearnModeKey = 'whitelist_learn_mode';
   static const _themeModeKey = 'app_theme_mode';
+  static const _activeTemplateKey = 'active_editorial_template_id';
+  static const _activeSubscriptionKey = 'active_subscription_id';
   static const TimeOfDay defaultPushTime = TimeOfDay(hour: 8, minute: 0);
+
   /// 默认静默时段 22:00 - 07:00
   static const TimeOfDay defaultSilentStart = TimeOfDay(hour: 22, minute: 0);
   static const TimeOfDay defaultSilentEnd = TimeOfDay(hour: 7, minute: 0);
 
   /// 历史日报默认保留天数
   static const int defaultRetentionDays = 30;
+
   /// 0 表示「永久保留」，不做任何过期清理
   static const int retentionForever = 0;
   static const int minRetentionDays = 1;
   static const int maxRetentionDays = 3650;
+
   /// 设置页快捷预设（最后一项 0 为永久保留）
   static const List<int> retentionOptions = [7, 30, 90, 180, 365, 0];
 
@@ -199,8 +204,7 @@ class PreferencesService {
 
   Future<void> saveDetailLevel(String level) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-        _detailLevelKey, ReportDetailLevel.normalize(level));
+    await prefs.setString(_detailLevelKey, ReportDetailLevel.normalize(level));
   }
 
   /// 生成完成后是否自动语音播报摘要
@@ -220,13 +224,16 @@ class PreferencesService {
   Future<String> getWhitelistLearnMode() async {
     final prefs = await SharedPreferences.getInstance();
     return WhitelistLearnMode.normalize(
-        prefs.getString(_whitelistLearnModeKey) ?? WhitelistLearnMode.confirm);
+      prefs.getString(_whitelistLearnModeKey) ?? WhitelistLearnMode.confirm,
+    );
   }
 
   Future<void> setWhitelistLearnMode(String mode) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-        _whitelistLearnModeKey, WhitelistLearnMode.normalize(mode));
+      _whitelistLearnModeKey,
+      WhitelistLearnMode.normalize(mode),
+    );
   }
 
   // ---------- 主题模式 ----------
@@ -235,12 +242,43 @@ class PreferencesService {
   Future<String> getThemeMode() async {
     final prefs = await SharedPreferences.getInstance();
     return AppThemeMode.normalize(
-        prefs.getString(_themeModeKey) ?? AppThemeMode.system);
+      prefs.getString(_themeModeKey) ?? AppThemeMode.system,
+    );
   }
 
   Future<void> setThemeMode(String mode) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_themeModeKey, AppThemeMode.normalize(mode));
+  }
+
+  // ---------- 当前编译模板 / 订阅方案（P4 起用于日报编译） ----------
+
+  /// 当前默认编译模板 ID（默认「新闻简报」）
+  Future<String> getActiveEditorialTemplateId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getString(_activeTemplateKey)?.trim();
+    return (v == null || v.isEmpty) ? 'news_brief' : v;
+  }
+
+  Future<void> setActiveEditorialTemplateId(String templateId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_activeTemplateKey, templateId);
+  }
+
+  /// 当前选中的订阅方案；null 表示使用全部启用的信息源
+  Future<String?> getActiveSubscriptionId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getString(_activeSubscriptionKey)?.trim();
+    return (v == null || v.isEmpty) ? null : v;
+  }
+
+  Future<void> setActiveSubscriptionId(String? subscriptionId) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (subscriptionId == null || subscriptionId.trim().isEmpty) {
+      await prefs.remove(_activeSubscriptionKey);
+    } else {
+      await prefs.setString(_activeSubscriptionKey, subscriptionId.trim());
+    }
   }
 }
 
@@ -256,23 +294,24 @@ class AppThemeMode {
   static String normalize(String v) => values.contains(v) ? v : system;
 
   static String label(String v) => switch (normalize(v)) {
-        light => '始终浅色',
-        dark => '始终深色',
-        _ => '跟随系统',
-      };
+    light => '始终浅色',
+    dark => '始终深色',
+    _ => '跟随系统',
+  };
 
   /// 转换为 Flutter 的 ThemeMode
   static ThemeMode toThemeMode(String v) => switch (normalize(v)) {
-        light => ThemeMode.light,
-        dark => ThemeMode.dark,
-        _ => ThemeMode.system,
-      };
+    light => ThemeMode.light,
+    dark => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
 }
 
 /// 日报输出详略级别
 class ReportDetailLevel {
   /// 精简：每条新闻只给一句话要点
   static const String brief = 'brief';
+
   /// 详细：完整正文 + Markdown 渲染
   static const String detailed = 'detailed';
 

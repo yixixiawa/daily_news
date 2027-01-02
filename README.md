@@ -124,8 +124,8 @@
 
 ### 📥 真实内容采集与原始文章存储（整改 P1，已完成）
 
-- 删除 `ai_service.dart` 中按关键词逐个等待 280ms 的虚假检索进度；现有 AI 日报仍按原关键词流程运行，
-  P4 将改为基于真实原始文章编译，当前不会凭空生成采集结果。
+- 删除 `ai_service.dart` 中按关键词逐个等待 280ms 的虚假检索进度；AI 日报已于 P4 重构为
+  基于原始文章数据库编译，不再按关键词凭空生成采集结果。
 - 统一采集接口 `Collector`：RSS / Atom（`RssCollector`）、网页正文（`WebpageCollector`）、
   Sitemap 页面发现（`SitemapCollector`）；发现与正文提取是独立的受控步骤。
 - `HtmlCleaner` / `ArticleExtractor` / `ContentNormalizer` 负责清洗导航、广告、脚本，
@@ -186,6 +186,38 @@
 `services/repositories/schedule_repository.dart`、`services/scheduling/`（`subscription_scheduler.dart`、
 `scheduled_collection_runner.dart`）、`screens/subscription_schedule_screen.dart` 与 `widgets/scheduler_host.dart`。
 
+### 🤖 AI 编译层重构（整改 P4，已完成）
+
+入口：**设置 → AI 编译 → 编译模板**（可设为当前模板、启停、复制、编辑/新建自定义模板、查看最近编译记录与来源追溯）。
+
+新流程：`raw_articles`（真实采集）→ 采集规则/内容过滤 → 事件去重合并（`ArticleDeduplicator`）→ 排序（`ArticleRanker`）
+→ Token 预算校验（`ResourceBudgetManager.reserveAi`）→ 提示词构建（`PromptBuilder`）→ 模型调用（`LlmClient`）
+→ 输出校验（`EditorialValidator`）→ 渲染 Markdown 写入 `daily_reports`，同时保存 `editorial_runs` 运行记录。
+
+- **只基于真实文章**：AI 输入必须来自原始文章库；任一来源都没有可用文章（或全部来源/规则筛掉）时不会调用模型，
+  而是记录失败运行并向用户说明原因；离线兜底明确标注「历史回顾 · 非实时」，不冒充今日新闻。
+- **编译模板**（迁移 v10 `editorial_templates`）：内置新闻简报、时间线、深度分析、技术追踪、安全情报、自定义 6 套模板；
+  内置模板只读（可复制为自定义再修改）。模板决定整理方式、最大输出条数与最大输出 Token，不改变采集范围与来源校验。
+  模板修改会自动递增 `version`，使旧缓存失效。
+- **输出校验与追溯**：模型必须按 JSON 输出，每条含标题/摘要/详情/原始文章 ID/来源 URL/发布时间/事实或推断标记/可信度。
+  `EditorialValidator` 逐条拒绝引用不存在文章、编造 URL 或编造发布时间的条目（合法但部分无效时保留有效条目并记录拒绝原因），
+  解析失败/全部被拒时不写入日报并记录 `rejected` 运行；同一事件被多篇文章引用时合并条目并保留全部来源、细节与观点差异。
+- **多来源事件合并**：`ArticleDeduplicator` 按内容指纹、标题相似度与同域/内容相似度聚类，保留簇内全部来源与 URL；
+  排序时对多来源印证事件加权，不重复计算事件数量。
+- **提示词注入防护**：原始文章放在 `<<<ARTICLE_DATA … ARTICLE_DATA>>>` 数据区内并声明为不可信数据，
+  正文中出现的边界标记会被转义，无法逃逸数据区改变系统规则。
+- **预算与缓存**：调用前校验输入 Token（超出按排序优先级裁剪正文长度与文章数量）、输出 Token 上限与每日 Token/AI 调用上限；
+  缓存键包含订阅、来源配置版本、文章集合指纹、规则与预算快照、Prompt 版本、模板 ID 与版本、模型、日期与关键词，
+  修改模板/订阅/文章集合或手动「重新生成」都会重新编译。
+- **运行记录**（`editorial_runs`）：记录模板、模型、Prompt 版本、缓存键、状态（完成/失败/被拒/预算不足/已取消）、
+  Token 输入输出、文章数/输出数/拒绝数、拒绝与提示信息、逐条来源追溯（`item_trace`），并与日报 `editorial_run_id` 关联；
+  删除订阅不会删除历史编译记录（`subscription_id` 置空）。
+
+实现位于 `models/editorial_template.dart`、`models/editorial_item.dart`、`models/editorial_run.dart`、
+`services/editorial/`（`article_deduplicator.dart`、`article_ranker.dart`、`prompt_builder.dart`、
+`editorial_validator.dart`、`editorial_engine.dart`）、`services/repositories/editorial_repository.dart`、
+`providers/editorial_state.dart` 与 `screens/editorial_template_screen.dart`。
+
 ## 数据库迁移说明
 
 - **v1**：基础表（`user_keywords` / `daily_reports` / `user_feedback` / `domain_whitelist`）。
@@ -208,6 +240,10 @@
   并回填已有规则/预算引用；新增 `subscription_schedules`（订阅/单来源独立调度，范围唯一索引）与
   `scheduled_task_runs`（任务状态、重试时间、结果统计，`schedule_id + scheduled_slot` 非空唯一索引防止定时任务重复执行）。
   已发布的 v1-v8 脚本未修改。`test/db_migration_v9_test.dart` 使用真实 SQLite 回放 v8→v9 升级与全新安装。
+- **v10（P4）**：新增 `editorial_templates`（编译模板）与 `editorial_runs`（编译运行记录：状态、模型、Prompt 版本、
+  缓存键、Token 消耗、文章数/输出数/拒绝数、拒绝与提示、逐条来源追溯、关联日报）；`daily_reports` 追加
+  `editorial_run_id`、`subscription_id`、`template_id`（旧日报为 NULL 保持兼容）。删除订阅时编译记录保留、
+  `subscription_id` 置空。已发布的 v1-v9 脚本未修改。`test/db_migration_v10_test.dart` 使用真实 SQLite 回放 v9→v10 升级与全新安装。
 
 ### 历史保留策略（用户自定义）
 
@@ -253,16 +289,18 @@ FTS5 的情况）不会把 FTS5 列进 `compile_options`，据此判断会误判
 ```
 lib/
 ├── main.dart
-├── models/              # DailyReport / ... / Source* / SubscriptionProfile / SubscriptionSchedule / ScheduledTaskRun / RawArticle / CollectionPolicy / ResourceBudget
+├── models/              # DailyReport / ... / Source* / SubscriptionProfile / SubscriptionSchedule / ScheduledTaskRun / RawArticle / CollectionPolicy / ResourceBudget / EditorialTemplate / EditorialItem / EditorialRun
 ├── providers/
 │   ├── app_state.dart              # 原关键词、日报、评分与推荐状态
 │   ├── source_state.dart           # P0 信息源状态
 │   ├── subscription_state.dart     # P0 订阅状态
-│   └── collection_state.dart       # P1/P2 采集进度、预算快照与原始文章查询状态
-├── screens/             # Home / ... / SubscriptionManagement / SubscriptionSchedule / RawArticles / CollectionPolicy / ResourceBudget 等
+│   ├── collection_state.dart       # P1/P2 采集进度、预算快照与原始文章查询状态
+│   └── editorial_state.dart        # P4 编译模板与编译记录状态
+├── screens/             # Home / ... / SubscriptionManagement / SubscriptionSchedule / RawArticles / CollectionPolicy / ResourceBudget / EditorialTemplate 等
 ├── services/            # AI / Database / Notification / Preferences / Security / TTS / ShareExport / LLMClient / ApiKey
-│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository / PolicyRepository / BudgetRepository / ScheduleRepository
+│   ├── repositories/    # SourceRepository / SubscriptionRepository / ArticleRepository / PolicyRepository / BudgetRepository / ScheduleRepository / EditorialRepository
 │   ├── scheduling/      # P3 SubscriptionScheduler / ScheduledCollectionRunner
+│   ├── editorial/       # P4 EditorialEngine / PromptBuilder / EditorialValidator / ArticleDeduplicator / ArticleRanker
 │   ├── discovery/       # SourceDetector / EndpointInspector
 │   ├── collectors/      # P1 CollectorInterface / SafeContentFetcher / RssCollector / WebpageCollector / SitemapCollector / CollectionService
 │   ├── policies/        # P2 ContentFilter / CollectionPolicyEngine / ResourceBudgetManager / NaturalLanguagePolicyParser

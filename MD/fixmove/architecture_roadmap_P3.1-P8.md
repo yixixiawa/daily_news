@@ -4,8 +4,8 @@
 > 目标仓库：`yixixiawa/daily_news`  
 > 适用范围：Flutter 客户端、Dart 业务服务、SQLite 本地数据层  
 > 规划阶段：P3.1–P8  
-> 状态：待实施；本文是方案，不代表相关功能已经完成  
-> 基线：当前可核对的主分支最新提交为 `ac874c1`（P3 多信息源订阅调度）。实施前必须再次检查主分支，若已有更新，以实际代码和迁移版本为准。
+> 状态：方案已对齐至 `f01d9bd` 与本地工作区现状；P4 主体在**本地未提交工作区**已实现，主分支代码仍停在 `ac874c1`。本文代表方案，不代表所列功能全部完成  
+> 基线核对（2026-12-31）：`git pull` 后 HEAD 为 `f01d9bd`（仅新增本路线图文档）；主分支代码基线为 `ac874c1`（P3 多信息源订阅调度，迁移 v1–v9）；本地未提交工作区已含 P4 实现（迁移 v10）。实施前必须再次检查主分支与工作区，若已有更新，以实际代码和迁移版本为准。
 
 ---
 
@@ -35,26 +35,27 @@
 5. **任务可追踪、可取消、可恢复。** 运行状态不能只存在 Provider 的内存变量中。
 6. **外部输入一律不可信。** 搜索结果、网页正文、RSS 描述和 Agent 输出都可能包含 Prompt Injection 或恶意 URL。
 7. **优先异步 I/O，不滥用 Isolate。** 多个搜索 API / LLM 请求主要是网络 I/O 并发，先用有界异步任务队列；只有 CPU 密集解析导致 UI 卡顿时再评估 Isolate。
-8. **历史迁移不可修改。** 当前迁移为 v1–v9；已发布迁移必须保持原样，只能追加 v10 及之后的迁移。
+8. **历史迁移不可修改。** 主分支迁移为 v1–v9，本地工作区已追加 v10；任何已落地迁移必须保持原样，只能追加 v11 及之后的迁移。
 9. **不做无目标的大规模重构。** 旧模块按功能边界渐进迁移，新功能优先使用新服务和 Repository。
 10. **部分成功是合法结果。** 某个 Worker 失败不能抹掉其他 Worker 已经取得的有效结果。
 
 ### 0.3 当前代码基线与已知约束
 
-根据当前仓库可核对的代码：
+已于 2026-12-31 拉取 `f01d9bd` 并核对本地工作区。下表「现状」以**本地工作区实际代码**为准（括号内标注与主分支 `ac874c1` 的差异）：
 
 | 当前模块 / 文件 | 现状 | 本方案处理方式 |
 |---|---|---|
-| `lib/services/collectors/collector_interface.dart` | 有 `ContentFetcher`、`SafeContentFetcher`，限制响应体、超时并关闭自动重定向 | 保留接口，补全网络安全边界和依赖注入 |
-| `lib/services/collectors/collection_service.dart` | 负责来源入口采集、规则过滤、预算和文章保存 | 保留采集职责；逐步接入统一任务执行器 |
-| `lib/providers/collection_state.dart` | 以单个 `_running` 阻止并发操作；`collectSource` 逐入口 await | 移除全局单任务门闩语义，改为任务列表和任务 ID 管理 |
-| `lib/services/policies/resource_budget_manager.dart` | 有预算快照、额度预留和锁；任务内状态与持久化计数并存 | 扩展为批次级共享预算和原子预留 |
-| `lib/services/scheduling/subscription_scheduler.dart` | `runDue()` 顺序处理到期任务 | 调度器只负责发现/认领任务，实际执行交给统一队列 |
-| `lib/services/ai_service.dart` | `generateDailyReportStream()` 仍以关键词构造 Prompt 调用 LLM | P4 新建编译服务，旧入口兼容迁移，最终移除关键词直接生成真实新闻的误导性流程 |
-| `lib/services/db_migrations.dart` | 当前迁移脚本 v1–v9 | 新增 v10+，不回写旧迁移 |
+| `lib/services/collectors/collector_interface.dart` | 有 `ContentFetcher`、`SafeContentFetcher`，限制响应体、超时并关闭自动重定向；`_dio` 为裸 `Dio()`，未挂白名单拦截器，仅做 `SourceDetector.requireSafeUrl` 结构校验（`:73`） | 保留接口，按 §2.6.1 补全 DNS/IP、重定向与 fail-closed 安全边界 |
+| `lib/services/collectors/collection_service.dart` | 负责来源入口采集、规则过滤、预算和文章保存；Sitemap 子页面逐条 `await` 提取（`:211`） | 保留采集职责；逐步接入统一任务执行器 |
+| `lib/providers/collection_state.dart` | `_guard()` 以单个 `_running` 阻止并发操作，`collectSource` 逐入口 `await`（`:141,176`） | 移除全局单任务门闩语义，改为任务列表和任务 ID 管理 |
+| `lib/services/policies/resource_budget_manager.dart` | 有预算快照、额度预留和 `_budgetLocks` 静态 Map 锁（`:59,321`） | 扩展为批次级共享预算和数据库事务原子预留；静态 Map 锁不得作为最终一致性边界 |
+| `lib/services/scheduling/subscription_scheduler.dart` | `runDue()` 认领时间槽后仍直接执行采集，持有 `_withLock()`（`:117,315`） | 调度器只负责发现/认领任务，实际执行交给统一队列 |
+| `lib/services/ai_service.dart` | **工作区已改**：`generateDailyReportStream()`（`:64`）已是 `EditorialEngine.compile()` 流式门面，含重试、离线兜底；主分支仍为关键词直出 Prompt | P4 兼容门面已落地，后续收敛到 EditorialService，不再新增关键词直出逻辑 |
+| `lib/services/editorial/editorial_engine.dart` | **工作区新增**（837 行）：真实文章 → 规则筛选 → `ArticleDeduplicator` → `ArticleRanker` → `PromptBuilder` → 模型 → `EditorialValidator` → `DailyReport` + `EditorialRun`；缓存键含订阅/模板/规则/预算/文章指纹 | 作为 P4 事实基线；与 §3.5 的字段/Schema 偏差见 §3.7 对齐决策 |
+| `lib/services/db_migrations.dart` | **工作区已到 v10**（`:413`），v10 含 `editorial_templates`、`editorial_runs`、`daily_reports` 三个关联列；主分支仍为 v1–v9 | 后续新增迁移从 v11 起，不回写 v1–v10 |
 | `raw_articles` / `article_sources` | 原始文章与来源关联分离 | 继续作为文章事实层，不把 Agent 结果直接写入此表 |
 
-> 代码基线可能随主分支更新而变化。执行每个阶段前，Agent 必须先核对文件是否仍存在、类名和职责是否改变；不得因为本方案中的路径与当前仓库不同就盲目创建重复类。
+> 代码基线可能随主分支更新而变化。执行每个阶段前，Agent 必须先核对文件是否仍存在、类名和职责是否改变；不得因为本方案中的路径与当前仓库不同就盲目创建重复类。**特别注意**：P4 代码目前只存在于本地未提交工作区，切换分支或 `git checkout` 前需先确认其去向。
 
 ---
 
@@ -313,6 +314,67 @@ lib/
 
 注意：搜索 API 服务商域名白名单与用户提交的新闻网址安全检查是两类策略，不能因“用户配置了搜索服务商”就放开任意 URL。
 
+### 2.6.1 P3.1-A 详细实施清单（当前下一阶段）
+
+> 按 §10 实施顺序，P3.1-A 是紧接当前工作区的下一阶段。本清单遵循 §11：先列影响文件、复用点、数据库影响与测试计划，再动手；每次只执行本子阶段。
+
+**阶段目标**：把「URL 结构校验」升级为统一安全策略，补齐 DNS/IP、重定向逐跳校验与 fail-closed，并厘清 API 凭据与新闻采集的边界。本子阶段不新增 Agent 搜索业务、不改数据库。
+
+**影响文件清单（已按 2026-12-31 实际代码核对）**
+
+| 文件 | 现状出处 | 改动 |
+|---|---|---|
+| `lib/services/collectors/collector_interface.dart` | `SafeContentFetcher` `:72-163`，`_dio = dio ?? Dio()`（`:73`），仅 `SourceDetector.requireSafeUrl` + `followRedirects:false` + 2MB 流式上限 | 注入统一安全策略与安全 HTTP 客户端；保留 `ContentFetcher` 抽象签名与流式限流 |
+| `lib/services/discovery/source_detector.dart` | `:10-39` 纯结构校验，注释已声明「不等于完成域名白名单或 DNS/IP 安全检查」 | 保留为统一策略第一层，不重复实现 DNS 逻辑 |
+| `lib/services/discovery/endpoint_inspector.dart` | `:11-35` 裸 `Dio()` + `SourceDetector` + `isUrlAllowed`，`followRedirects:false`；注释写明真正 SSRF 防护属 P6 | 改为走统一安全策略，复用重定向与 IP 校验 |
+| `lib/services/domain_security_service.dart` | `:108-137` `_extractSafeHost` 做 IP/userInfo/端口/punycode 检查；`:123` 空 `if` 死代码；`:230-234` 拦截器异常兜底为 `handler.next(options)` 放行；`:39-65` `_ensureLoaded()` 无并发合并锁 | 删除 `:123` 死代码；异常兜底改 fail-closed；为 `_ensureLoaded()` 加 `Completer` 并发合并锁，供 P6 多 Worker 复用 |
+| `lib/services/llm_client.dart` | `:63-75` Dio 挂 `DomainWhitelistInterceptor`，与新闻采集分属两套策略 | 保持 API 凭据边界与白名单拦截，不因安全整改放开新闻 URL |
+| `lib/services/api_key_service.dart` | `:17` 用户配置服务商时自动登记白名单域名 | 确认登记仅作用于 API 客户端，不影响新闻 URL 校验 |
+| 新增 `lib/services/security/` | §1.3 目标目录 | `url_security_policy.dart`、`ip_guard.dart`、`secure_http_client.dart` |
+| 新增 `test/` | §9.4 测试分层 | `security_url_policy_test.dart`、`secure_http_client_test.dart` |
+
+**现有复用点**：`SourceDetector.requireSafeUrl`（scheme / userInfo / 端口 / IP 直连 / 域名标签）、`DomainSecurityService.isUrlAllowed` 与 `matchesWhitelistPattern` / `normalizeLookalike`（白名单与形似钓鱼）、`SafeContentFetcher` 的流式字节上限与超时、`DomainWhitelistInterceptor`（API 侧白名单拦截）。
+
+**关键实现约束**
+
+1. `UrlSecurityPolicy.validate(Uri)` 统一入口：结构校验 → DNS 解析（A/AAAA 全部结果）→ 公网 IP 判定。拒绝 localhost、回环、私网（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、链路本地与云元数据（`169.254.0.0/16`，含 `169.254.169.254`）、运营商级 NAT（`100.64.0.0/10`）、`::1`、`fc00::/7`、`fe80::/10` 及 IPv4 映射私网地址。
+2. 防 DNS Rebinding：连接阶段绑定到已校验 IP，不能「校验一次 DNS 后由 HTTP 客户端独立再解析」。DNS 解析器必须可注入，便于离线单测。
+3. 重定向：默认不跟随；若后续需要跟随，每一跳重新执行 URL + DNS + IP 校验，最大跳数 ≤ 3，拒绝 https → http 降级。
+4. fail-closed：DNS 解析失败、白名单读库失败、策略内部异常一律返回 `security_blocked` / `DomainBlockedException`，禁止 catch 后放行。
+5. 凭据隔离：新闻网页下载（`SafeContentFetcher`、`EndpointInspector`）不得携带 `Authorization` 或用户 API Key；LLM / Search API 仅访问白名单域名。`DomainWhitelistInterceptor` 只服务 API 客户端，不作为新闻 URL 放行依据。
+6. 并发安全：`DomainSecurityService._ensureLoaded()` 用 `Completer` 合并并发加载，避免 P6 多 Worker 同时刷库。
+7. 兼容：`ContentFetcher` 抽象签名不变，保证 `collection_service.dart` 与既有采集测试可继续注入 Mock。
+
+**数据库影响**：无。本子阶段不新增表、不改迁移、不改 `kDbVersion`。
+
+**测试计划**
+
+- 纯 Dart 单测（无需网络）：IP 段判定覆盖私网 / 回环 / 链路本地 / 元数据 / IPv6 / punycode；URL 结构用例复用 `test/source_detector_test.dart`。
+- 注入式 DNS Mock：A/AAAA 任一结果落入非公网即整体拒绝；DNS 抛异常按 fail-closed 拒绝。
+- 注入式 HTTP Adapter Mock：302 指向内网被拒；重定向超跳数被拒；https → http 降级被拒；新闻下载请求不含 `Authorization`。
+- 回归：`test/collector_test.dart`、`test/collection_service_test.dart`、`test/source_detector_test.dart`、`test/source_ui_test.dart` 全部通过；`flutter analyze` 通过。
+- 若本机 `flutter test` 报 `Unable to connect to flutter_tester process`，按项目既有约定使用 `tool/verify_parser.dart` 等纯 Dart 验证脚本降级，并如实记录。
+
+**验收映射**：§2.8 中「localhost、私网 IP、元数据地址、DNS 指向私网、恶意重定向均被拒绝」「白名单检查异常时拒绝请求」「原有 RSS / Atom / Webpage / Sitemap 采集测试全部通过」。完成后按 §11.1 格式提交阶段报告。
+
+#### 2.6.1.1 P3.1-A 实施记录（2027-01-01）
+
+**阶段**：P3.1-A 安全边界（按 §11.1 格式）
+
+- **本次目标**：URL 结构 + DNS/IP 全量公网校验、逐跳重定向校验、fail-closed、凭据边界隔离与白名单并发合并锁。
+- **实际修改文件**：
+  - 新增 `lib/services/security/ip_guard.dart`、`lib/services/security/url_security_policy.dart`、`lib/services/security/secure_http_client.dart`；
+  - 修改 `lib/services/collectors/collector_interface.dart`（`SafeContentFetcher` 默认接入安全 Dio）、`lib/services/discovery/endpoint_inspector.dart`（统一策略 + 白名单叠加）、`lib/services/domain_security_service.dart`（删除 `:123` 死代码、`_ensureLoaded()` 并发合并锁、拦截器异常 fail-closed）；
+  - 新增 `test/security_url_policy_test.dart`、`test/secure_http_client_test.dart`。
+- **复用的现有模块**：`SourceDetector.requireSafeUrl`、`DomainSecurityService.isUrlAllowed`、`DomainWhitelistInterceptor`（仅 API 侧）、`SafeContentFetcher` 流式限流与超时。
+- **新增模块**：`IpGuard`、`UrlSecurityPolicy`、`SecureHttpClientAdapter`、`SecureHttpClient`。
+- **数据库迁移**：无（不触碰 `kDbVersion`）。
+- **安全影响**：新闻采集默认路径每次请求实时 DNS 解析并校验全部 A/AAAA 公网性；任何策略异常 fail-closed；新闻网页请求拒绝携带 `Authorization`；`DomainWhitelistInterceptor` 异常不再放行。
+- **测试命令**：`flutter analyze`；`flutter test test/security_url_policy_test.dart test/secure_http_client_test.dart test/collector_test.dart test/collection_service_test.dart test/source_detector_test.dart`；`flutter test`。
+- **测试结果**：`flutter analyze` 无问题；安全与采集相关 27 项全通过；全量 `flutter test` 为 143 通过 / 1 失败，失败项为工作区 P4 既有的 `test/editorial_repository_test.dart:187`（纯 SQLite 运行记录排序断言，与本阶段改动无交集，超范围未修）。
+- **未完成项 / 残余风险**：Dart `dart:io` 的 `HttpClient` 未公开「连接级 IP 绑定 + HTTPS SNI」接口，防 DNS Rebinding 采用「实时重解析 + 全量公网校验 + 禁止自动重定向 + 逐跳重校验」，彻底的连接级 IP pinning 需原生网络层支持（推测）。`SafeContentFetcher(dio: ...)` 注入自定义 Dio 仅用于单测桩，生产构造走安全 Dio。
+- **风险与后续任务**：进入 P3.1-B 任务执行器（TaskQueue / Executor / 取消 / 恢复），其后再做 P3.1-C 预算事务原子预留。
+
 ### 2.7 调度器改造
 
 `SubscriptionScheduler.runDue()` 负责：
@@ -398,6 +460,8 @@ lib/
 
 ### 3.5 P4 数据库迁移：v10
 
+> 本节为原始设计稿；工作区已落地的 v10 实际字段与本节存在偏差，以 §3.7 对齐决策为准，不得回改 v10 迁移 SQL。
+
 新增 `editorial_runs`：
 
 - `run_id TEXT PRIMARY KEY`
@@ -452,6 +516,19 @@ lib/
 - [ ] AI 失败时保留原始文章，不丢失采集结果。
 - [ ] 旧日报历史和旧缓存可以正常读取。
 - [ ] UI 清晰区分“采集完成”和“日报编译完成”。
+
+### 3.7 P4 实际落地偏差与对齐决策（工作区 v10，2026-12-31 核对）
+
+本地未提交工作区已完成 P4 主体，但实现与 §3.2–§3.5 的设计存在偏差。按 §11.17「先报告差异并更新方案」，记录如下，**不修改已落地 v10 迁移**：
+
+| 设计条目 | 实际实现（出处） | 对齐决策 |
+|---|---|---|
+| `editorial_runs` 含 `task_id`、`input_filter_json`、`input_article_ids_json`、`model_provider`、`estimated_cost`、`error_code` | `lib/services/db_migrations.dart:378-401` 实际字段为 `subscription_id`/`template_id`/`model`/`cache_key`/`status`/`article_fingerprint`/`prompt_version`/`input_tokens`/`output_tokens`/`article_count`/`output_count`/`rejected_count`/`error`/`warnings`/`item_trace`/`report_id`/`report_date` | 接受 v10 现状；`task_id` 与 `input_article_ids_json`、`estimated_cost`、`error_code` 在 P3.1 任务队列与 P6 批次接入时，于 v11+ 追加列或新建关联表，不改 v10 SQL |
+| 新增 `editorial_article_results` 表 | 未建；单条来源追溯以 `item_trace` JSON 挂在 `editorial_runs`（`editorial_engine.dart:334`） | 作为 P7 质量评分与文章级结果表的一部分在 v13 评估补建，避免重复建表 |
+| 摘要模型输出固定 JSON Schema（`headline`/`summary`/`key_points[]`/`entities[]`/...） | `editorial_templates.output_schema` 字段存在，但 `EditorialValidator.validate()` 校验的是 Markdown 输出中的 `article_id`/URL/发布时间并逐条拒绝伪造来源（`editorial_engine.dart:425-453`） | 保留当前「Markdown + 来源强校验」作为 P4 可运行基线；若 P5 分类与 P7 事件聚合需要结构化字段，再设计可解析 JSON 模板并保留 Markdown 兼容 |
+| `EditorialService` / `EditorialPipeline` / `ArticleQualityChecker` / `ArticleSummarizer` / `ReportComposer` 分拆 | 职责集中在 `EditorialEngine`（837 行），`AiService` 为流式门面（`ai_service.dart:64`），`ArticleDeduplicator`/`ArticleRanker`/`PromptBuilder`/`EditorialValidator` 已独立 | 不为了对齐类名而重构；P5 分类与 P7 事件聚合优先以新服务接入，待 `EditorialEngine` 继续膨胀时再按职责拆分 |
+| 缓存键包含输入快照、模型与 Prompt 版本 | `editorial_engine.dart:685-745` 已含订阅配置版本、入口/规则/预算配置、文章指纹、`PromptBuilder.promptVersion`、模板版本、模型、日期、关键词 | **已满足** §3.6 缓存相关验收，无需调整 |
+| 无真实文章时不编造新闻；来源可追溯 | `editorial_engine.dart:201-211` 无候选直接失败；`:425-453` 逐条校验拒绝伪造来源 | **已满足**，作为 P6 Agent 候选接入的强制前置约束 |
 
 ---
 
@@ -1032,19 +1109,19 @@ P8 不应为了“版本号整齐”强制增加表。只有实际需要时新�
 
 ## 8. 数据库迁移总计划
 
-当前代码基线的迁移版本为 v1–v9。以下是建议的追加计划：
+主分支迁移版本为 v1–v9；工作区已按依赖顺序落地 v10–v14（当前 `kDbVersion = 14`）。历史迁移 v1–v10 未回改，P4 字段偏差通过 v11 追加列对齐（见 §3.7）。
 
-| 版本 | 阶段 | 迁移内容 |
-|---|---|---|
-| v10 | P4 | editorial_runs、editorial_article_results |
-| v11 | P5 | news_categories、article_categories（可选 category_rules） |
-| v12 | P6 | agent_task_batches、agent_task_runs、agent_search_results |
-| v13 | P7 | news_events、event_articles、article_quality_scores、event_merge_audits |
-| v14 | P8 | 按需增加 Agent 配置、订阅分类、任务事件等表 |
+| 版本 | 阶段 | 迁移内容 | 状态 |
+|---|---|---|---|
+| v10 | P4 | `editorial_templates`、`editorial_runs`、`daily_reports` 三个关联列（实际落地，见 `db_migrations.dart:361-409`；设计中的 `editorial_article_results` 未建，对齐决策见 §3.7） | 工作区已落地 |
+| v11 | P3.1-B/C + P4 对齐 + P5-A | `task_records`、`budget_reservations`、`news_categories`、`article_categories`；`editorial_runs` 追加 `task_id`、`input_article_ids_json`、`estimated_cost`、`error_code` | **已实施**（2027-01-01/02） |
+| v12 | P6 | `agent_task_batches`、`agent_task_runs`、`agent_search_results`（含 `(batch_id, provider_id, canonical_url)` 幂等唯一索引） | **已实施**（2027-01-02） |
+| v13 | P7 | `news_events`、`event_articles`、`article_quality_scores`、`event_merge_audits`（文章级追溯以 `event_articles` + 质量评分承担，未重复建 `editorial_article_results`） | **已实施**（2027-01-02） |
+| v14 | P8 | `subscription_categories`、`subscription_entities`、`task_metrics`（Agent 配置存 SharedPreferences 并强制硬上限夹取，无需建表） | **已实施**（2027-01-02） |
 
 ### 8.1 迁移规范
 
-- 不得修改 v1–v9 的 SQL。
+- 不得修改已落地的 v1–v10 的 SQL。
 - 每个迁移必须可在空数据库从头执行。
 - 每个迁移必须可在上一版本数据库升级执行。
 - 迁移使用事务；任一 SQL 失败必须回滚。
@@ -1060,8 +1137,8 @@ P8 不应为了“版本号整齐”强制增加表。只有实际需要时新�
 
 每次新增迁移至少测试：
 
-1. 空库：v1 → 当前最新版本。
-2. 旧库：v9 → 当前最新版本。
+1. 空库：v1 → 当前最新版本（含已落地的 v10）。
+2. 旧库：v9 → v10（已落地，含 `test/db_migration_v10_test.dart`），以及 v10 → 当前最新版本。
 3. 含有真实历史日报、缓存、关键词、白名单、订阅、文章和任务数据的升级。
 4. 迁移中途制造失败，确认事务回滚。
 5. 升级后重新打开数据库，确认数据可读写。
@@ -1152,26 +1229,28 @@ P8 不应为了“版本号整齐”强制增加表。只有实际需要时新�
 
 阶段必须按依赖顺序推进，不允许 Agent 一次性跨阶段重写。
 
-| 顺序 | 阶段 | 前置条件 | 主要交付 |
-|---|---|---|---|
-| 1 | P3.1-A 安全边界 | 当前采集链核查 | URL / DNS / 重定向统一安全策略 |
-| 2 | P3.1-B 任务执行器 | P3.1-A | TaskQueue、Executor、取消、恢复 |
-| 3 | P3.1-C 预算并发 | P3.1-B | 原子预算预留、并发限额 |
-| 4 | P3.1-D 调度迁移 | P3.1-B/C | Scheduler 投递统一队列 |
-| 5 | P4-A 编译数据模型 | P3.1 | Editorial Repository / Migration v10 |
-| 6 | P4-B 文章处理链 | P4-A | 质量、去重、摘要、排序 |
-| 7 | P4-C 日报接通 | P4-B | AiService 兼容入口迁移到 EditorialService |
-| 8 | P5-A 分类数据层 | P4 | Migration v11、CategoryRepository |
-| 9 | P5-B 分类服务与 UI | P5-A | 分类器、管理、筛选、手动修正 |
-| 10 | P6-A 搜索适配层 | P3.1 | SearchProvider + Mock / 至少一个真实 Adapter |
-| 11 | P6-B Agent 编排 | P6-A | Batch、Worker、状态机、共享预算 |
-| 12 | P6-C 结果接入采集 | P6-B | Candidate Validator → Collector |
-| 13 | P7-A 文章融合 | P6-C | 跨 Agent / RSS 去重 |
-| 14 | P7-B 事件聚合 | P7-A | Event 模型、匹配、审计 |
-| 15 | P7-C 质量排序 | P7-B | 评分与排序 |
-| 16 | P8-A 任务中心 | P6 | 任务 UI 和历史记录 |
-| 17 | P8-B 分类订阅 | P5 | 分类订阅与偏好 |
-| 18 | P8-C 可观测与维护 | P4–P7 | 成本、统计、备份、清理 |
+| 顺序 | 阶段 | 前置条件 | 主要交付 | 当前状态（2027-01-02） |
+|---|---|---|---|---|
+| 1 | P3.1-A 安全边界 | 当前采集链核查 | URL / DNS / 重定向统一安全策略 | **已实施**（2027-01-01，见 §2.6.1.1） |
+| 2 | P3.1-B 任务执行器 | P3.1-A | TaskQueue、Executor、取消、恢复 | **已实施**（2027-01-01） |
+| 3 | P3.1-C 预算并发 | P3.1-B | 原子预算预留、并发限额 | **已实施**（2027-01-01，事务级 `BudgetReservationService`） |
+| 4 | P3.1-D 调度迁移 | P3.1-B/C | Scheduler 投递统一队列 | **已实施**（2027-01-01，`QueueSchedulingBridge`） |
+| 5 | P4-A 编译数据模型 | P3.1 | Editorial Repository / Migration v10 | 工作区已落地 v10；v11 追加缺失列（见 §3.7） |
+| 6 | P4-B 文章处理链 | P4-A | 质量、去重、摘要、排序 | 工作区已落地（类职责未拆分，见 §3.7） |
+| 7 | P4-C 日报接通 | P4-B | AiService 兼容入口迁移到 EditorialService | 工作区已落地（门面已转调 EditorialEngine） |
+| 8 | P5-A 分类数据层 | P4 | Migration v11、CategoryRepository | **已实施**（2027-01-01） |
+| 9 | P5-B 分类服务与 UI | P5-A | 分类器、管理、筛选、手动修正 | **已实施**（2027-01-01） |
+| 10 | P6-A 搜索适配层 | P3.1 | SearchProvider + Mock / 至少一个真实 Adapter | **已实施**（2027-01-02，Google/Bing News RSS 真实适配） |
+| 11 | P6-B Agent 编排 | P6-A | Batch、Worker、状态机、共享预算 | **已实施**（2027-01-02） |
+| 12 | P6-C 结果接入采集 | P6-B | Candidate Validator → Collector | **已实施**（2027-01-02） |
+| 13 | P7-A 文章融合 | P6-C | 跨 Agent / RSS 去重 | **已实施**（2027-01-02） |
+| 14 | P7-B 事件聚合 | P7-A | Event 模型、匹配、审计 | **已实施**（2027-01-02） |
+| 15 | P7-C 质量排序 | P7-B | 评分与排序 | **已实施**（2027-01-02） |
+| 16 | P8-A 任务中心 | P6 | 任务 UI 和历史记录 | **已实施**（2027-01-02，搜索任务中心 + Agent 配置） |
+| 17 | P8-B 分类订阅 | P5 | 分类订阅与偏好 | **已实施**（2027-01-02） |
+| 18 | P8-C 可观测与维护 | P4–P7 | 成本、统计、备份、清理 | **已实施**（2027-01-02） |
+
+> 顺序说明：P4 虽先于 P3.1 在工作区落地，但 P3.1 的任务队列、共享预算与安全边界是 P6 多 Agent 搜索的前置条件，仍需按上表 1→4 补齐，不得跳过。
 
 ### 10.1 每阶段完成定义（DoD）
 
@@ -1258,6 +1337,30 @@ P8 不应为了“版本号整齐”强制增加表。只有实际需要时新�
 - 是否需要应用退出后持续执行搜索任务。
 
 默认建议：先单设备本地 SQLite；先实现一个真实 SearchProvider + Mock Provider；先固定 3–5 个内置 Worker 模板；分类允许用户自定义；后台持续执行能力另立平台适配任务，不作为第一版 Agent 搜索的前置条件。
+
+---
+
+## 12.1 全阶段实施记录（2027-01-02）
+
+**范围**：P3.1-B/C/D、P4 偏差对齐、P5、P6、P7、P8（路线图 18 个子阶段全部完成）。
+**数据库**：新增 v11–v14，不回写历史 v1–v10；`kDbVersion = 14`；全部迁移可在空库与旧库升级执行，`PRAGMA foreign_key_check` 为空。
+
+| 阶段 | 关键落地 | 核心文件 |
+|---|---|---|
+| P3.1-B/C/D | 有界并发任务队列、取消/超时/重试/恢复、SQLite 事务级预算预留、调度器迁移与取消信号传播 | `lib/core/task/`、`lib/core/errors/error_classification.dart`、`lib/services/task/`、`lib/services/policies/budget_reservation_service.dart`、`lib/services/scheduling/queue_scheduling_bridge.dart` |
+| P4 对齐 | `editorial_runs` v11 追加真实输入与成本字段，`EditorialRun` 序列化往返，修复既有排序测试 | `lib/models/editorial_run.dart`、`lib/services/editorial/editorial_engine.dart` |
+| P5 | 30 个系统内置分类、多标签与手动锁、分类器、分类管理页与筛选条 | `lib/models/category/`、`lib/services/repositories/category_repository.dart`、`lib/services/editorial/news_classifier.dart`、`lib/screens/categories/` |
+| P6 | 真实 Google/Bing News RSS 搜索适配（Mock 仅测试）、候选安全验证、Worker 池与共享预算、真实正文接入 | `lib/services/search/`、`lib/services/agents/`、`lib/screens/agents/agent_task_screen.dart` |
+| P7 | 两层去重、事件聚类、可解释质量评分、合并/拆分审计与新闻事件页 | `lib/models/events/`、`lib/services/events/`、`lib/screens/events/event_screen.dart` |
+| P8 | Agent 硬上限配置、分类订阅与关注规则、运行诊断、数据备份/清理与维护 | `lib/models/agent/agent_config.dart`、`lib/services/observability/`、`lib/services/maintenance/`、`lib/screens/diagnostics/`、`lib/screens/settings/` |
+
+**安全与边界**：
+- 搜索候选必须经 URL 规范化与实时 DNS/IP fail-closed 校验后才允许正文下载；搜索摘要不充当正文事实。
+- 所有预算扣减以 `budget_reservations` 事务台账为最终一致性边界；Agent 配置只可收紧，不可绕过硬上限。
+- 错误分类区分可重试与不可重试；`security_blocked` / `budget_exceeded` / `cancelled` 不重试；日志脱敏 API Key 与 Bearer 凭据。
+- UI 状态区分 `queued` / `running` / `partial_success` / `failed` / `cancelled` / `interrupted`。
+
+**验证**：`flutter analyze` 无问题；全量 `flutter test` 186 通过 / 0 失败（含迁移、队列、预算、调度、分类、Agent 搜索、事件聚合、产品化与各页面 UI 测试）。
 
 ---
 

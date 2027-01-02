@@ -120,7 +120,6 @@ class DatabaseService {
     'un.org', // 联合国
     'imf.org', // 国际货币基金组织
     'worldbank.org', // 世界银行
-
     // ---------- 中央级媒体 ----------
     'people.com.cn', // 人民网
     'xinhuanet.com', // 新华网
@@ -135,7 +134,6 @@ class DatabaseService {
     'ce.cn', // 中国经济网
     'youth.cn', // 中国青年网
     'takefoto.cn', // 中国日报网图片
-
     // ---------- 主流门户 / 商业媒体 ----------
     'news.qq.com', // 腾讯新闻
     'sina.com.cn', // 新浪
@@ -147,7 +145,6 @@ class DatabaseService {
     'toutiao.com', // 今日头条
     'zhihu.com', // 知乎
     'baidu.com', // 百度（含百家号/百科）
-
     // ---------- 财经 ----------
     'caixin.com', // 财新
     'yicai.com', // 第一财经
@@ -161,7 +158,6 @@ class DatabaseService {
     'ft.com', // 金融时报
     'wsj.com', // 华尔街日报
     'nikkei.com', // 日经
-
     // ---------- 科技 / 学术 ----------
     '36kr.com', // 36氪
     'ithome.com', // IT之家
@@ -180,7 +176,6 @@ class DatabaseService {
     'arstechnica.com', // Ars Technica
     'engadget.com', // Engadget
     'zdnet.com', // ZDNet
-
     // ---------- 国际媒体 ----------
     'bbc.com', // BBC
     'bbc.co.uk', // BBC UK
@@ -193,7 +188,6 @@ class DatabaseService {
     'scmp.com', // 南华早报
     'straitstimes.com', // 海峡时报
     'japantimes.co.jp', // 日本时报
-
     // ---------- 通用参考 / 开发 ----------
     'wikipedia.org', // 维基百科
     'github.com', // GitHub
@@ -317,8 +311,9 @@ class DatabaseService {
     if (days <= 0) return 0; // 永久保留：跳过清理
 
     final db = await database;
-    final cutoff =
-        DateTime.now().subtract(Duration(days: days)).toIso8601String();
+    final cutoff = DateTime.now()
+        .subtract(Duration(days: days))
+        .toIso8601String();
 
     return db.transaction((txn) async {
       // 1. 先查出待清理的日报 id（收藏的豁免）
@@ -396,7 +391,10 @@ class DatabaseService {
   Future<StorageStats> getStorageStats() async {
     final db = await database;
     Future<int> count(String table) async =>
-        Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) AS c FROM $table')) ?? 0;
+        Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) AS c FROM $table'),
+        ) ??
+        0;
 
     // SQLite 文件占用 ≈ page_count * page_size（含空闲页，作为估算即可）
     final pageCount =
@@ -438,11 +436,14 @@ class DatabaseService {
   /// 动态调整关键词权重（用户反馈闭环的核心）
   Future<int> updateKeywordWeight(String keyword, int delta) async {
     final db = await database;
-    return db.rawUpdate('''
+    return db.rawUpdate(
+      '''
       UPDATE user_keywords
       SET weight = MAX(-10, MIN(20, weight + ?))
       WHERE keyword = ?
-    ''', [delta, keyword]);
+    ''',
+      [delta, keyword],
+    );
   }
 
   /// 直接设置关键词权重（管理页手动调整用，范围 -10~20）
@@ -459,8 +460,11 @@ class DatabaseService {
 
   Future<int> deleteKeyword(String keyword) async {
     final db = await database;
-    return db
-        .delete('user_keywords', where: 'keyword = ?', whereArgs: [keyword]);
+    return db.delete(
+      'user_keywords',
+      where: 'keyword = ?',
+      whereArgs: [keyword],
+    );
   }
 
   // ============================================================
@@ -469,17 +473,36 @@ class DatabaseService {
 
   Future<int> insertReport(DailyReport report) async {
     final db = await database;
-    return db.insert(
+    final id = await db.insert(
       'daily_reports',
       report.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace, // 同一天重新生成则覆盖
     );
+    // 关联编译运行记录：让日报可回溯到本次使用的原始文章与模型配置
+    final runId = report.editorialRunId;
+    if (runId != null && runId.isNotEmpty) {
+      try {
+        await db.update(
+          'editorial_runs',
+          {'report_id': id},
+          where: 'run_id = ?',
+          whereArgs: [runId],
+        );
+      } catch (e) {
+        _dbLog('关联 editorial_runs.report_id 失败：$e');
+      }
+    }
+    return id;
   }
 
   Future<DailyReport?> getReportByDate(String date) async {
     final db = await database;
-    final rows = await db.query('daily_reports',
-        where: 'report_date = ?', whereArgs: [date], limit: 1);
+    final rows = await db.query(
+      'daily_reports',
+      where: 'report_date = ?',
+      whereArgs: [date],
+      limit: 1,
+    );
     return rows.isEmpty ? null : DailyReport.fromMap(rows.first);
   }
 
@@ -492,7 +515,10 @@ class DatabaseService {
   }
 
   /// 按日期倒序分页查询历史日报
-  Future<List<DailyReport>> getReportHistory({int limit = 30, int offset = 0}) async {
+  Future<List<DailyReport>> getReportHistory({
+    int limit = 30,
+    int offset = 0,
+  }) async {
     final db = await database;
     final rows = await db.query(
       'daily_reports',
@@ -505,8 +531,12 @@ class DatabaseService {
 
   Future<int> toggleFavorite(int id, bool favorite) async {
     final db = await database;
-    return db.update('daily_reports', {'is_favorite': favorite ? 1 : 0},
-        where: 'id = ?', whereArgs: [id]);
+    return db.update(
+      'daily_reports',
+      {'is_favorite': favorite ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   // ============================================================
@@ -519,22 +549,22 @@ class DatabaseService {
   }
 
   /// 统计某关键词被反馈提及的次数（用于"本周关注焦点"复盘报告）
-  Future<Map<String, int>> keywordFeedbackCounts(
-      {int withinDays = 30}) async {
+  Future<Map<String, int>> keywordFeedbackCounts({int withinDays = 30}) async {
     final db = await database;
     final cutoff = DateTime.now()
         .subtract(Duration(days: withinDays))
         .toIso8601String();
-    final rows = await db.rawQuery('''
+    final rows = await db.rawQuery(
+      '''
       SELECT keyword, COUNT(*) AS cnt
       FROM user_feedback
       WHERE created_at >= ?
       GROUP BY keyword
       ORDER BY cnt DESC
-    ''', [cutoff]);
-    return {
-      for (final r in rows) r['keyword'] as String: r['cnt'] as int,
-    };
+    ''',
+      [cutoff],
+    );
+    return {for (final r in rows) r['keyword'] as String: r['cnt'] as int};
   }
 
   // ============================================================
@@ -543,15 +573,11 @@ class DatabaseService {
 
   Future<int> insertRating(int reportId, int rating) async {
     final db = await database;
-    return db.insert(
-      'report_ratings',
-      {
-        'report_id': reportId,
-        'rating': rating.clamp(1, 5),
-        'created_at': DateTime.now().toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    return db.insert('report_ratings', {
+      'report_id': reportId,
+      'rating': rating.clamp(1, 5),
+      'created_at': DateTime.now().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   /// 某日报的最新一次评分（1-5），未评分返回 null
@@ -584,8 +610,7 @@ class DatabaseService {
   // ============================================================
 
   /// 整体替换推荐列表（先清空再写入）
-  Future<void> replaceSuggestions(
-      List<KeywordSuggestion> suggestions) async {
+  Future<void> replaceSuggestions(List<KeywordSuggestion> suggestions) async {
     final db = await database;
     await db.delete('keyword_suggestions');
     if (suggestions.isEmpty) return;
@@ -598,8 +623,10 @@ class DatabaseService {
 
   Future<List<KeywordSuggestion>> getSuggestions() async {
     final db = await database;
-    final rows = await db.query('keyword_suggestions',
-        orderBy: 'score DESC, created_at DESC');
+    final rows = await db.query(
+      'keyword_suggestions',
+      orderBy: 'score DESC, created_at DESC',
+    );
     return rows.map(KeywordSuggestion.fromMap).toList();
   }
 
@@ -622,8 +649,10 @@ class DatabaseService {
   // 历史搜索（FTS5 trigram 全文检索；不支持时回退 LIKE 模糊匹配）
   // ============================================================
 
-  Future<List<DailyReport>> searchReports(String query,
-      {int limit = 50}) async {
+  Future<List<DailyReport>> searchReports(
+    String query, {
+    int limit = 50,
+  }) async {
     final db = await database;
     final q = query.trim();
     if (q.isEmpty) return getReportHistory(limit: limit);
@@ -636,12 +665,15 @@ class DatabaseService {
         // 内部双引号按 FTS5 规则翻倍转义，避免注入与语法错误。
         final escaped = q.replaceAll('"', '""');
         final match = '"$escaped"';
-        final rows = await db.rawQuery('''
+        final rows = await db.rawQuery(
+          '''
           SELECT d.* FROM daily_reports d
           JOIN daily_reports_fts f ON f.rowid = d.id
           WHERE daily_reports_fts MATCH ?
           ORDER BY d.report_date DESC
-          LIMIT ?''', [match, limit]);
+          LIMIT ?''',
+          [match, limit],
+        );
         return rows.map(DailyReport.fromMap).toList();
       } catch (e) {
         _dbLog('FTS 查询失败，回退 LIKE：$e');
@@ -652,7 +684,8 @@ class DatabaseService {
     final like = '%$q%';
     final rows = await db.query(
       'daily_reports',
-      where: 'title LIKE ? OR summary LIKE ? OR content LIKE ? OR keywords LIKE ?',
+      where:
+          'title LIKE ? OR summary LIKE ? OR content LIKE ? OR keywords LIKE ?',
       whereArgs: [like, like, like, like],
       orderBy: 'report_date DESC',
       limit: limit,
@@ -707,8 +740,9 @@ class DatabaseService {
   /// 缓存条目数（用于设置页展示）
   Future<int> getCacheCount() async {
     final db = await database;
-    final row =
-        await db.rawQuery('SELECT COUNT(*) AS c FROM report_response_cache');
+    final row = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM report_response_cache',
+    );
     return Sqflite.firstIntValue(row) ?? 0;
   }
 
@@ -721,10 +755,9 @@ class DatabaseService {
   /// 缓存上限裁剪：超出 keep 条时删除最旧的（按 created_at 升序）
   Future<void> _pruneCache(int keep) async {
     final db = await database;
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery(
-            'SELECT COUNT(*) AS c FROM report_response_cache',
-          ),
+    final count =
+        Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) AS c FROM report_response_cache'),
         ) ??
         0;
     if (count > keep) {
@@ -760,7 +793,8 @@ class DatabaseService {
     final db = await database;
     final rows = await db.query(
       'domain_whitelist',
-      orderBy: "CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 "
+      orderBy:
+          "CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 "
           "ELSE 2 END, hit_count DESC, id ASC",
     );
     return rows.map(DomainWhitelistEntry.fromMap).toList();
@@ -819,18 +853,14 @@ class DatabaseService {
     );
     if (existed.isNotEmpty) return 0;
     final now = DateTime.now().toIso8601String();
-    return db.insert(
-      'domain_whitelist',
-      {
-        'domain_pattern': pattern,
-        'source': source,
-        'status': status,
-        'is_active': status == WhitelistStatus.active ? 1 : 0,
-        'created_at': now,
-        'last_seen_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+    return db.insert('domain_whitelist', {
+      'domain_pattern': pattern,
+      'source': source,
+      'status': status,
+      'is_active': status == WhitelistStatus.active ? 1 : 0,
+      'created_at': now,
+      'last_seen_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
   /// 学习登记：域名已存在则累加命中次数并刷新最近出现时间与可信度，
@@ -875,8 +905,9 @@ class DatabaseService {
     final row = existed.first;
     // 已被用户拒绝 / 已停用的规则只累计统计，不自动恢复
     final currentStatus = (row['status'] as String?) ?? WhitelistStatus.active;
-    final nextStatus =
-        currentStatus == WhitelistStatus.rejected ? currentStatus : status;
+    final nextStatus = currentStatus == WhitelistStatus.rejected
+        ? currentStatus
+        : status;
 
     await db.update(
       'domain_whitelist',

@@ -36,12 +36,23 @@ class DomainSecurityService {
   /// 刷新周期：白名单缓存 5 分钟
   static const _cacheDuration = Duration(minutes: 5);
 
+  /// 并发加载合并锁：多个 Agent / Worker 同时触发刷新时只执行一次数据库读取。
+  Future<void>? _loading;
+
   Future<void> _ensureLoaded({bool force = false}) async {
-    if (!force &&
+    bool fresh() =>
         DateTime.now().difference(_lastLoaded) < _cacheDuration &&
-        _whitelist.isNotEmpty) {
-      return;
+        _whitelist.isNotEmpty;
+    if (!force && fresh()) return;
+
+    final pending = _loading;
+    if (pending != null) {
+      await pending;
+      if (!force && fresh()) return;
     }
+
+    final loader = Completer<void>();
+    _loading = loader.future;
     AppLog.enter(Layers.sec, '_ensureLoaded',
         force ? '强制刷新' : '缓存过期/未加载');
     try {
@@ -58,9 +69,12 @@ class DomainSecurityService {
       AppLog.exit(Layers.sec, '_ensureLoaded',
           '生效 ${_whitelist.length} 条 / 全量 ${_allEntries.length} 条');
     } catch (e, st) {
-      // 白名单加载失败：保留旧缓存（可能为空）。上层校验会据此放行/拦截。
+      // 白名单加载失败：保留旧缓存（可能为空），由上层 fail-closed 拦截。
       AppLog.fail(Layers.sec, '_ensureLoaded', e, st);
       rethrow;
+    } finally {
+      if (identical(_loading, loader.future)) _loading = null;
+      loader.complete();
     }
   }
 
@@ -120,7 +134,6 @@ class DomainSecurityService {
     if (host.isEmpty) return null;
 
     // 防 IP 直连绕过白名单
-    if (Uri.tryParse('http://$host')?.hasAbsolutePath == true) {}
     if (_isIpLike(host)) return null;
 
     // 防用户信息欺骗：http://gov.cn@evil.com/
@@ -227,10 +240,17 @@ class DomainWhitelistInterceptor extends Interceptor {
             );
           }
         })
-        .catchError((e) {
-      // 兜底：isUrlAllowed 理论上不再抛错；若仍异常，记录后放行给后续错误处理。
-      AppLog.fail(Layers.sec, 'onRequest 校验异常', e);
-      handler.next(options);
+        .catchError((Object e, StackTrace st) {
+      // fail-closed：校验链路异常一律拒绝，不得放行。
+      AppLog.fail(Layers.sec, 'onRequest 校验异常', e, st);
+      handler.reject(
+        DioException(
+          requestOptions: options,
+          type: DioExceptionType.unknown,
+          error: DomainBlockedException(options.uri.host),
+          message: '请求被域名白名单安全策略拦截（校验异常）',
+        ),
+      );
     });
   }
 }

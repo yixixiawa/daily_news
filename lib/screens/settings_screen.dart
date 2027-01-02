@@ -12,6 +12,7 @@ import '../services/notification_service.dart';
 import '../services/preferences_service.dart';
 import '../widgets/keyword_chip_editor.dart';
 import 'api_key_settings_screen.dart';
+import 'editorial_template_screen.dart';
 import 'keyword_management_screen.dart';
 import 'log_viewer_screen.dart';
 import 'source_management_screen.dart';
@@ -643,6 +644,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       context,
                       MaterialPageRoute(
                         builder: (_) => const SubscriptionManagementScreen(),
+                      ),
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined),
+                    title: const Text('编译模板'),
+                    subtitle: const Text('选择 AI 整理方式、查看编译记录与来源追溯'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const EditorialTemplateScreen(),
                       ),
                     ),
                   ),

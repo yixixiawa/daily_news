@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../models/resource_budget.dart';
 import '../repositories/budget_repository.dart';
+import 'budget_reservation_service.dart';
 
 class BudgetCheck {
   const BudgetCheck({
@@ -38,13 +39,19 @@ class ArticleAvailability {
 /// - 每次消耗立即落库，任务中途失败已消耗预算不丢失；
 /// - warn 只做接近上限提示，不能绕过硬性预算与安全限制。
 class ResourceBudgetManager {
-  ResourceBudgetManager(this._repo, ResourceBudget budget, {DateTime? now})
-    : snapshot = budget.snapshot(),
-      _now = now ?? DateTime.now();
+  ResourceBudgetManager(
+    this._repo,
+    ResourceBudget budget, {
+    DateTime? now,
+    BudgetReservationService? reservations,
+  })  : snapshot = budget.snapshot(),
+        _now = now ?? DateTime.now(),
+        _reservations = reservations ?? BudgetReservationService(_repo.database);
 
   final BudgetRepository _repo;
   final BudgetSnapshot snapshot;
   final DateTime _now;
+  final BudgetReservationService _reservations;
 
   /// 单来源请求间隔（秒），由任务启动时的预算快照决定
   Duration get interval =>
@@ -160,9 +167,16 @@ class ResourceBudgetManager {
                   ? limit.$2
                   : 0);
         if (granted <= 0) return _reject('${limit.$1} 已达上限');
+        await _reservations.reserve(
+          budgetId: snapshot.budgetId,
+          now: _now,
+          scope: 'requests',
+          amount: granted.toDouble(),
+          consumeImmediately: true,
+          metadata: {'requests': granted},
+        );
         _jobRequests += granted;
         _sourceRequests[sourceKey] = sourceUsed + granted;
-        await _repo.addDailyUsage(snapshot.budgetId, _now, requests: granted);
         return _grant(
           granted,
           _nearLimitWarning(
@@ -194,25 +208,54 @@ class ResourceBudgetManager {
               : 0);
     if (granted <= 0) return _reject('${availability.limitLabel} 已达上限');
 
-    _jobArticles += granted;
-    await _repo.addDailyUsage(snapshot.budgetId, _now, articles: granted);
-    if (sourceId != null) {
-      await _repo.addDailyUsage(
-        snapshot.budgetId,
-        _now,
-        articles: granted,
+    // 事务内再次核对「已消费 + 有效预留」并原子记账，作为并发与重启后的
+    // 最终一致性边界；静态 Map 锁仅是本 isolate 内的快路径。
+    final day = BudgetReservationService.dayKey(_now);
+    final reservation = await _reservations.reserve(
+      budgetId: snapshot.budgetId,
+      now: _now,
+      scope: 'articles',
+      amount: granted.toDouble(),
+      hardLimit: snapshot.maxArticlesPerDay.toDouble(),
+      consumeImmediately: true,
+      metadata: {
+        'articles': granted,
+        'sourceId': sourceId ?? '',
+        'endpointId': endpointId ?? '',
+      },
+      withinLimit: (txn) async {
+        if (sourceId != null) {
+          final rows = await txn.rawQuery(
+            '''
+            SELECT COALESCE(SUM(articles_collected),0) AS c FROM budget_daily_usage
+            WHERE budget_id = ? AND usage_date = ? AND source_id = ?''',
+            [snapshot.budgetId, day, sourceId],
+          );
+          final used = (rows.first['c'] as num?)?.toInt() ?? 0;
+          if (used + granted > snapshot.perSourceDailyMaxArticles) return false;
+        }
+        if (endpointId != null) {
+          final rows = await txn.rawQuery(
+            '''
+            SELECT COALESCE(SUM(articles_collected),0) AS c FROM budget_daily_usage
+            WHERE budget_id = ? AND usage_date = ? AND source_id = ? AND endpoint_id = ?''',
+            [snapshot.budgetId, day, sourceId ?? '', endpointId],
+          );
+          final used = (rows.first['c'] as num?)?.toInt() ?? 0;
+          if (used + granted > snapshot.perEndpointDailyMaxArticles) return false;
+        }
+        return true;
+      },
+    );
+    if (reservation == null) {
+      final fresh = await articleAvailability(
         sourceId: sourceId,
-      );
-    }
-    if (endpointId != null) {
-      await _repo.addDailyUsage(
-        snapshot.budgetId,
-        _now,
-        articles: granted,
-        sourceId: sourceId ?? '',
         endpointId: endpointId,
       );
+      return _reject('${fresh.limitLabel} 已达上限');
     }
+
+    _jobArticles += granted;
     final globalRow = await _repo.getDailyUsage(snapshot.budgetId, _now);
     final used = globalRow['articles_collected'] as int? ?? granted;
     return _grant(
@@ -271,18 +314,59 @@ class ResourceBudgetManager {
         dailyCost + cost > snapshot.dailyCostBudget!) {
       return _reject('每日费用预算 ${snapshot.dailyCostBudget} 已达上限');
     }
+    final day = BudgetReservationService.dayKey(_now);
+    final reservation = await _reservations.reserve(
+      budgetId: snapshot.budgetId,
+      now: _now,
+      scope: 'ai_tokens',
+      amount: (inputTokens + outputTokens).toDouble(),
+      hardLimit: snapshot.maxDailyTokens.toDouble(),
+      consumeImmediately: true,
+      metadata: {
+        'inputTokens': inputTokens,
+        'outputTokens': outputTokens,
+        'aiCalls': 1,
+        'cost': cost,
+      },
+      withinLimit: (txn) async {
+        final rows = await txn.rawQuery(
+          '''
+          SELECT ai_calls, cost FROM budget_daily_usage
+          WHERE budget_id = ? AND usage_date = ? AND source_id = '' AND endpoint_id = '' ''',
+          [snapshot.budgetId, day],
+        );
+        final dailyCalls =
+            rows.isEmpty ? 0 : (rows.first['ai_calls'] as num?)?.toInt() ?? 0;
+        final dailyCost =
+            rows.isEmpty ? 0.0 : (rows.first['cost'] as num?)?.toDouble() ?? 0;
+        if (dailyCalls + 1 > snapshot.maxDailyAiCalls) return false;
+        if (snapshot.dailyCostBudget != null &&
+            dailyCost + cost > snapshot.dailyCostBudget!) {
+          return false;
+        }
+        return true;
+      },
+    );
+    if (reservation == null) {
+      final fresh = await _repo.getDailyUsage(snapshot.budgetId, _now);
+      final calls = fresh['ai_calls'] as int? ?? 0;
+      final freshCost = (fresh['cost'] as num? ?? 0).toDouble();
+      final tokens = (fresh['ai_input_tokens'] as int? ?? 0) +
+          (fresh['ai_output_tokens'] as int? ?? 0);
+      return _reject(
+        calls + 1 > snapshot.maxDailyAiCalls
+            ? '每日 AI 调用上限 ${snapshot.maxDailyAiCalls} 已达上限'
+            : snapshot.dailyCostBudget != null &&
+                  freshCost + cost > snapshot.dailyCostBudget!
+                ? '每日费用预算 ${snapshot.dailyCostBudget} 已达上限'
+                : '每日 Token 上限 ${snapshot.maxDailyTokens} 已达上限'
+                    '（已用 ${tokens + inputTokens + outputTokens}）',
+      );
+    }
     _jobInputTokens += inputTokens;
     _jobOutputTokens += outputTokens;
     _jobAiCalls += 1;
     _jobCost += cost;
-    await _repo.addDailyUsage(
-      snapshot.budgetId,
-      _now,
-      inputTokens: inputTokens,
-      outputTokens: outputTokens,
-      aiCalls: 1,
-      cost: cost,
-    );
     return _grant(
       1,
       _nearLimitWarning(

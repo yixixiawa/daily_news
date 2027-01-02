@@ -38,6 +38,19 @@ class ConnectionTestResult {
       );
 }
 
+/// 单次补全结果（含 OpenAI 兼容协议返回的 Token 用量）
+class LlmCompletion {
+  const LlmCompletion({
+    required this.text,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+  });
+
+  final String text;
+  final int inputTokens;
+  final int outputTokens;
+}
+
 /// 第三方大模型客户端（OpenAI 兼容协议）
 ///
 /// 所有请求同样经过域名白名单校验，密钥仅存在于内存与系统密钥链中。
@@ -49,14 +62,15 @@ class LlmClient {
 
   Dio get dio {
     if (_dio != null) return _dio!;
-    _dio = Dio(BaseOptions(
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 60),
-      sendTimeout: const Duration(seconds: 20),
-      responseType: ResponseType.json,
-      headers: {'Content-Type': 'application/json'},
-    ))
-      ..interceptors.add(DomainWhitelistInterceptor()); // 强制白名单校验
+    _dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 60),
+        sendTimeout: const Duration(seconds: 20),
+        responseType: ResponseType.json,
+        headers: {'Content-Type': 'application/json'},
+      ),
+    )..interceptors.add(DomainWhitelistInterceptor()); // 强制白名单校验
     return _dio!;
   }
 
@@ -90,27 +104,27 @@ class LlmClient {
         data: {
           'model': model.trim(),
           'messages': [
-            {
-              'role': 'user',
-              'content': '请只回复两个字：可用',
-            }
+            {'role': 'user', 'content': '请只回复两个字：可用'},
           ],
           'max_tokens': 16,
           'temperature': 0,
           'stream': false,
         },
       );
-      AppLog.exit(Layers.net, 'POST $host/chat/completions',
-          'HTTP ${resp.statusCode}');
+      AppLog.exit(
+        Layers.net,
+        'POST $host/chat/completions',
+        'HTTP ${resp.statusCode}',
+      );
       stopwatch.stop();
       final data = _asMap(resp.data);
       final choices = data['choices'] as List? ?? const [];
       final content = choices.isEmpty
           ? ''
           : _asMap(choices.first)['message'] is Map
-              ? (_asMap(_asMap(choices.first)['message'])['content'] ?? '')
-                  .toString()
-              : '';
+          ? (_asMap(_asMap(choices.first)['message'])['content'] ?? '')
+                .toString()
+          : '';
 
       String? balance;
       if (queryBalance) {
@@ -150,6 +164,29 @@ class LlmClient {
     required String apiKey,
     required String model,
     required String prompt,
+    String? systemPrompt,
+    int maxTokens = 1024,
+    double temperature = 0.7,
+  }) async {
+    final result = await completeDetailed(
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      model: model,
+      prompt: prompt,
+      systemPrompt: systemPrompt,
+      maxTokens: maxTokens,
+      temperature: temperature,
+    );
+    return result.text;
+  }
+
+  /// 带 Token 用量的对话补全（编辑引擎按真实用量记录消耗与运行记录）
+  Future<LlmCompletion> completeDetailed({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+    required String prompt,
+    String? systemPrompt,
     int maxTokens = 1024,
     double temperature = 0.7,
   }) async {
@@ -164,25 +201,47 @@ class LlmClient {
         data: {
           'model': model.trim(),
           'messages': [
-            {'role': 'user', 'content': prompt}
+            if (systemPrompt != null && systemPrompt.trim().isNotEmpty)
+              {'role': 'system', 'content': systemPrompt},
+            {'role': 'user', 'content': prompt},
           ],
           'max_tokens': maxTokens,
           'temperature': temperature,
           'stream': false,
         },
       );
-      AppLog.exit(Layers.net, 'POST $host/chat/completions',
-          'HTTP ${resp.statusCode}');
+      AppLog.exit(
+        Layers.net,
+        'POST $host/chat/completions',
+        'HTTP ${resp.statusCode}',
+      );
       final data = _asMap(resp.data);
       final choices = data['choices'] as List? ?? const [];
       if (choices.isEmpty) {
         AppLog.warn(Layers.llm, 'complete 返回空 choices');
-        return '';
+        return const LlmCompletion(text: '');
       }
       final message = _asMap(choices.first)['message'];
       final content = (_asMap(message)['content'] ?? '').toString();
-      AppLog.exit(Layers.llm, 'complete', '返回 ${content.length} 字符');
-      return content;
+      final usage = data['usage'] is Map ? _asMap(data['usage']) : null;
+      final inputTokens =
+          (usage?['prompt_tokens'] as num?)?.toInt() ??
+          (usage?['input_tokens'] as num?)?.toInt() ??
+          0;
+      final outputTokens =
+          (usage?['completion_tokens'] as num?)?.toInt() ??
+          (usage?['output_tokens'] as num?)?.toInt() ??
+          0;
+      AppLog.exit(
+        Layers.llm,
+        'complete',
+        '返回 ${content.length} 字符 · tokens $inputTokens/$outputTokens',
+      );
+      return LlmCompletion(
+        text: content,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+      );
     } on DioException catch (e) {
       AppLog.fail(Layers.llm, 'complete', e);
       rethrow;
@@ -248,7 +307,9 @@ class LlmClient {
     }
     final uri = Uri.tryParse(baseUrl);
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-      return ConnectionTestResult.failure('接口地址格式不正确，示例：https://api.deepseek.com/v1');
+      return ConnectionTestResult.failure(
+        '接口地址格式不正确，示例：https://api.deepseek.com/v1',
+      );
     }
     if (uri.scheme != 'https') {
       return ConnectionTestResult.failure('出于安全考虑，仅允许 HTTPS 接口地址');

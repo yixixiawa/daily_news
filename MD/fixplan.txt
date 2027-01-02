@@ -1,0 +1,1264 @@
+# daily_news 模块级整改方案
+
+## 自定义信息源与个性化 AI 日报系统
+
+- 项目仓库：https://github.com/yixixiawa/daily_news
+- 当前基准分支：`master`
+- 当前数据库版本：v5
+- 技术栈：Flutter 3.x / Dart / Provider / SQLite / Dio
+- 目标定位：Personal Intelligence Daily（个人定制化信息采集与 AI 编译系统）
+
+## 自定义信息源与个性化 AI 日报系统
+
+- 项目仓库：https://github.com/yixixiawa/daily_news
+- 当前基准分支：`master`
+- 当前数据库版本：v5
+- 技术栈：Flutter 3.x / Dart / Provider / SQLite / Dio
+- 目标定位：Personal Intelligence Daily（个人定制化信息采集与 AI 编译系统）
+
+# 一、项目整改目标
+
+## 1.1 核心目标
+
+将 daily_news 从现有的关键词驱动型 AI 日报生成应用，逐步升级为支持用户自定义信息源、采集内容、资源上限和 AI 编译方式的个性化信息系统。
+
+系统不得预先限定用户只能获取新闻、网络安全或科技类内容。
+
+用户应当能够自行指定：
+
+1. 从哪里获取信息。
+2. 获取网站中的哪些内容。
+3. 使用什么条件筛选内容。
+4. 每个信息源最多获取多少内容。
+5. 单次任务最多采集多少内容。
+6. 允许 AI 使用多少输入 Token。
+7. 最终日报最多输出多少条内容。
+8. AI 应当使用什么方式整理信息。
+
+## 1.2 核心设计原则
+
+- 信息源、采集规则、资源预算和 AI 编译规则相互独立。
+- 同一个信息源允许被多个订阅方案复用。
+- 一个信息源允许配置多个采集入口。
+- 原始文章必须独立保存，不能只保存 AI 生成的日报。
+- AI 只能基于实际获取的资料编译，不允许将模型自身知识冒充本次采集结果。
+- 采集数量、Token 数量和最终输出数量必须分别控制。
+- 所有资源限制必须在业务服务层执行，不能仅依赖 UI 限制。
+- 保留现有功能，不允许为了新增模块而无理由删除已有功能。
+- 数据库迁移必须兼容 v5 老用户。
+- 第一阶段继续以本地移动端为基础，不强制引入服务端。
+
+## 1.3 本次不作为目标的内容
+
+- 不开发完整新闻搜索引擎。
+- 不开发社交媒体爬虫平台。
+- 不默认支持绕过登录、验证码、付费墙和反爬限制。
+- 不将 AI 自主生成的信息源当作可信来源。
+- 不立即实现多设备云同步。
+- 不为了事件时间线而提前重写日报展示层。
+
+# 二、当前仓库结构与模块处理原则
+
+当前主要目录：
+
+```
+daily_news/
+├── db/
+│   └── migrations.sql
+├── lib/
+│   ├── core/
+│   ├── models/
+│   ├── providers/
+│   │   └── app_state.dart
+│   ├── screens/
+│   ├── services/
+│   └── widgets/
+├── test/
+├── tool/
+├── pubspec.yaml
+└── README.md
+```
+
+## 2.1 现有模块处理表
+
+| 现有文件/模块                                  | 处理方式   | 整改要求                                        |
+| ---------------------------------------------- | ---------- | ----------------------------------------------- |
+| `lib/main.dart`                                | 保留、扩展 | 保留路由与应用初始化，增加新模块入口            |
+| `lib/core/log.dart`                            | 保留、扩展 | 增加采集任务、来源解析和预算执行日志            |
+| `lib/core/responsive.dart`                     | 保留       | 继续提供响应式布局                              |
+| `lib/providers/app_state.dart`                 | 重构       | 拆分订阅、采集、编译状态，避免继续堆积全局状态  |
+| `lib/models/user_keyword.dart`                 | 保留、扩展 | 保留关键词权重，允许关联采集规则                |
+| `lib/models/user_feedback.dart`                | 保留、扩展 | 增加文章级反馈及订阅偏好反馈的关联能力          |
+| `lib/models/news_item.dart`                    | 重构       | 从日报解析结果扩展为具有稳定文章标识的展示模型  |
+| `lib/models/daily_report.dart`                 | 保留、扩展 | 增加订阅方案、编译记录和输入版本关联            |
+| `lib/models/domain_whitelist_entry.dart`       | 保留       | 继续用于网络访问安全管理                        |
+| `lib/services/ai_service.dart`                 | 重构       | 从关键词直接生成日报改为基于真实文章编译日报    |
+| `lib/services/llm_client.dart`                 | 保留、扩展 | 统一模型调用、Token 用量统计和输出预算控制      |
+| `lib/services/database_service.dart`           | 重构       | 继续管理数据库连接，但按业务领域拆分 Repository |
+| `lib/services/db_migrations.dart`              | 保留、扩展 | 新增 v6 及后续迁移                              |
+| `lib/services/preferences_service.dart`        | 保留、扩展 | 仅保存轻量应用偏好，不承载复杂订阅配置          |
+| `lib/services/report_parser.dart`              | 保留、扩展 | 增加结构化日报解析与来源关联能力                |
+| `lib/services/domain_security_service.dart`    | 保留、重构 | 增强用户自定义 URL 的安全校验                   |
+| `lib/services/whitelist_learning_service.dart` | 保留、调整 | 只服务域名安全规则，不再承担信息源发现职责      |
+| `lib/services/api_key_service.dart`            | 保留       | 继续使用安全存储保存 API Key                    |
+| `lib/services/notification_service.dart`       | 保留、扩展 | 后续支持多个订阅方案独立通知                    |
+| `lib/services/share_export_service.dart`       | 保留、扩展 | 支持原始文章引用及不同日报模板导出              |
+| `lib/services/tts_service.dart`                | 保留       | 不需要改变核心职责                              |
+| `lib/screens/home_screen.dart`                 | 扩展       | 支持多个订阅方案和编译结果入口                  |
+| `lib/screens/settings_screen.dart`             | 重构       | 避免将所有新配置继续堆在总设置页                |
+| `lib/screens/keyword_management_screen.dart`   | 保留       | 关键词继续作为筛选条件之一                      |
+| `lib/screens/whitelist_screen.dart`            | 保留       | 与信息源管理保持独立                            |
+| `lib/screens/history_screen.dart`              | 扩展       | 支持历史原始文章和历史编译结果查询              |
+| `lib/screens/news_detail_screen.dart`          | 扩展       | 显示原始来源、采集时间和文章详情                |
+| `lib/widgets/news_item_card.dart`              | 保留、扩展 | 增加来源与订阅标签                              |
+| `lib/widgets/report_card.dart`                 | 保留、扩展 | 支持不同编译模板的输出                          |
+| `lib/widgets/feedback_buttons.dart`            | 保留、扩展 | 增加来源质量与文章相关性反馈                    |
+| `lib/widgets/quick_settings_sheet.dart`        | 保留       | 只放常用快捷设置，不承载复杂规则编辑            |
+
+## 2.2 禁止事项
+
+1. 不得将所有新业务继续写入 `AppState`。
+2. 不得将所有数据库 CRUD 继续堆入 `DatabaseService`。
+3. 不得将信息源白名单与域名安全白名单混用。
+4. 不得把 `NewsItem` 直接当成原始文章数据库模型。
+5. 不得删除现有 v1-v5 迁移逻辑。
+6. 不得以大量 Wrapper、转发类代替真实职责拆分。
+7. 不得为了兼容新功能而重复实现已有数据库、缓存和日志能力。
+
+# 三、目标模块目录
+
+建议逐步演进为：
+
+```
+lib/
+├── core/
+│   ├── log.dart
+│   ├── responsive.dart
+│   └── errors.dart
+│
+├── models/
+│   ├── daily_report.dart
+│   ├── news_item.dart
+│   ├── user_keyword.dart
+│   ├── user_feedback.dart
+│   ├── subscription_profile.dart
+│   ├── source_registry.dart
+│   ├── source_endpoint.dart
+│   ├── collection_policy.dart
+│   ├── resource_budget.dart
+│   ├── collection_job.dart
+│   ├── raw_article.dart
+│   ├── article_source.dart
+│   ├── editorial_template.dart
+│   └── editorial_run.dart
+│
+├── providers/
+│   ├── app_state.dart
+│   ├── subscription_state.dart
+│   ├── source_state.dart
+│   ├── collection_state.dart
+│   └── editorial_state.dart
+│
+├── services/
+│   ├── ai_service.dart
+│   ├── llm_client.dart
+│   ├── database_service.dart
+│   ├── db_migrations.dart
+│   ├── preferences_service.dart
+│   ├── api_key_service.dart
+│   │
+│   ├── repositories/
+│   │   ├── subscription_repository.dart
+│   │   ├── source_repository.dart
+│   │   ├── article_repository.dart
+│   │   ├── job_repository.dart
+│   │   └── editorial_repository.dart
+│   │
+│   ├── discovery/
+│   │   ├── source_detector.dart
+│   │   ├── rss_discovery.dart
+│   │   ├── sitemap_discovery.dart
+│   │   └── endpoint_inspector.dart
+│   │
+│   ├── collectors/
+│   │   ├── collector_interface.dart
+│   │   ├── rss_collector.dart
+│   │   ├── webpage_collector.dart
+│   │   ├── sitemap_collector.dart
+│   │   ├── github_collector.dart
+│   │   └── api_collector.dart
+│   │
+│   ├── extraction/
+│   │   ├── article_extractor.dart
+│   │   ├── html_cleaner.dart
+│   │   └── content_normalizer.dart
+│   │
+│   ├── policies/
+│   │   ├── collection_policy_engine.dart
+│   │   ├── resource_budget_manager.dart
+│   │   └── content_filter.dart
+│   │
+│   ├── editorial/
+│   │   ├── editorial_engine.dart
+│   │   ├── article_deduplicator.dart
+│   │   ├── article_ranker.dart
+│   │   ├── prompt_builder.dart
+│   │   └── editorial_validator.dart
+│   │
+│   ├── domain_security_service.dart
+│   └── notification_service.dart
+│
+├── screens/
+│   ├── source_management_screen.dart
+│   ├── source_detail_screen.dart
+│   ├── subscription_management_screen.dart
+│   ├── collection_policy_screen.dart
+│   ├── resource_budget_screen.dart
+│   ├── collection_history_screen.dart
+│   └── editorial_template_screen.dart
+│
+└── widgets/
+    ├── source_card.dart
+    ├── collection_progress.dart
+    ├── budget_usage_card.dart
+    └── article_source_list.dart
+```
+
+说明：
+
+以上是目标结构，不要求一次性创建全部文件。
+
+每个模块必须在对应阶段真正承担业务职责，不允许先创建大量空文件或空接口制造完成假象。
+
+# 四、分阶段整改计划
+
+# P0：信息源基础设施与订阅模型
+
+## 目标
+
+让用户能够自行创建、修改、停用和删除信息源，并将信息源与订阅方案分离。
+
+## 4.1 新增模块：Source Registry
+
+建议文件：
+
+- `models/source_registry.dart`
+- `models/source_endpoint.dart`
+- `services/repositories/source_repository.dart`
+- `screens/source_management_screen.dart`
+- `screens/source_detail_screen.dart`
+
+### 信息源字段
+
+`SourceRegistry`：
+
+- `source_id`
+- `name`
+- `base_domain`
+- `description`
+- `source_type`
+- `enabled`
+- `created_at`
+- `updated_at`
+
+`SourceEndpoint`：
+
+- `endpoint_id`
+- `source_id`
+- `endpoint_url`
+- `endpoint_type`
+- `parser_type`
+- `enabled`
+- `last_checked_at`
+- `last_success_at`
+- `last_error`
+
+一个 Source 可以对应多个 Endpoint。
+
+例如：
+
+```
+Anthropic
+├── Blog
+├── News
+├── Research
+└── Release
+```
+
+不同入口可以独立启停和设置采集策略。
+
+### 支持的来源类型
+
+第一阶段只实现：
+
+1. RSS / Atom。
+2. 普通网页 URL。
+3. Sitemap URL。
+
+后续再扩展：
+
+1. GitHub。
+2. 官方 API。
+3. 新闻搜索。
+4. 社交媒体公开内容。
+5. 用户自定义解析器。
+
+### 用户界面要求
+
+必须支持：
+
+- 手动添加信息源。
+- 自动识别 URL 类型。
+- 查看解析到的入口。
+- 修改入口。
+- 测试连通性。
+- 查看采集能力。
+- 暂停或恢复来源。
+- 删除来源。
+
+自动识别失败时，允许用户手动指定获取方式。
+
+### 验收标准
+
+- 用户可以添加至少 10 个不同信息源。
+- 一个网站可以添加多个独立 Endpoint。
+- 不同 Endpoint 可以独立启停。
+- 修改信息源不会影响其他订阅方案。
+- 删除来源前能够确认关联关系及删除影响。
+- RSS、Atom、网页和 Sitemap 能正确识别。
+- 无法识别的 URL 不得伪装成添加成功。
+- 信息源配置重启 App 后仍然存在。
+
+# P1：内容采集与原始文章存储
+
+## 目标
+
+建立真正的内容获取能力，取代当前 AI 服务中的模拟检索流程。
+
+当前 `ai_service.dart` 中的关键词检索阶段存在 280ms 延迟模拟逻辑，并没有真正获取新闻。
+
+必须删除这种虚假进度行为。
+
+## 4.2 新增模块：Collector Engine
+
+建议文件：
+
+- `collectors/collector_interface.dart`
+- `collectors/rss_collector.dart`
+- `collectors/webpage_collector.dart`
+- `collectors/sitemap_collector.dart`
+- `extraction/article_extractor.dart`
+- `extraction/html_cleaner.dart`
+- `extraction/content_normalizer.dart`
+
+### 统一采集接口
+
+不同来源使用统一的 Collector 接口。
+
+输入：
+
+- SourceEndpoint
+- CollectionPolicy
+- CollectionJob
+- ResourceBudget
+
+输出：
+
+- 文章元数据。
+- 原始 URL。
+- 标题。
+- 正文。
+- 发布时间。
+- 实际采集时间。
+- 内容指纹。
+- 来源标识。
+- 采集结果状态。
+
+RSS Collector 负责发现文章。
+
+Webpage Collector 负责提取正文。
+
+Sitemap Collector 负责发现页面。
+
+不得将发现页面和提取正文混成同一个不可控操作。
+
+### 原始文章模型
+
+`RawArticle`：
+
+- `article_id`
+- `canonical_url`
+- `title`
+- `content`
+- `summary`
+- `author`
+- `published_at`
+- `fetched_at`
+- `content_hash`
+- `language`
+- `content_type`
+- `extraction_status`
+
+`ArticleSource`：
+
+- `article_id`
+- `source_id`
+- `endpoint_id`
+- `original_url`
+- `first_seen_at`
+- `last_seen_at`
+
+同一篇文章可能被多个信息源发现，因此必须支持多来源关联。
+
+### 内容处理要求
+
+1. 去除 HTML 导航、广告和无关页面元素。
+2. 提取标题和正文。
+3. 标准化空白、字符编码和发布时间。
+4. 生成内容指纹。
+5. 检查是否重复。
+6. 保留原始 URL。
+7. 记录解析失败原因。
+8. 不允许采集失败时用 AI 自行补写原文。
+
+### 验收标准
+
+- RSS Collector 可以获取真实文章。
+- Atom Collector 可以获取真实文章。
+- Webpage Collector 可以提取支持网站的正文。
+- Sitemap Collector 可以发现页面。
+- 同一篇文章重复采集不会重复入库。
+- 同一文章来自不同来源时保留全部来源关系。
+- 采集时间和原始发布时间分开保存。
+- 正文提取失败有明确状态和错误日志。
+- 原始文章可以独立于日报进行查询。
+- 网络失败不会造成数据库部分写入。
+
+# P2：自定义采集规则与资源预算
+
+## 目标
+
+让用户完全控制采集范围及数量，避免信息源过多时造成无节制请求和 AI Token 消耗。
+
+本阶段是整个项目最重要的控制层。
+
+## 4.3 新增模块：Collection Policy Engine
+
+建议文件：
+
+- `models/collection_policy.dart`
+- `models/resource_budget.dart`
+- `services/policies/collection_policy_engine.dart`
+- `services/policies/content_filter.dart`
+- `services/policies/resource_budget_manager.dart`
+- `screens/collection_policy_screen.dart`
+- `screens/resource_budget_screen.dart`
+
+### CollectionPolicy 字段
+
+- `policy_id`
+- `subscription_id`
+- `source_id`
+- `endpoint_id`
+- `include_keywords`
+- `exclude_keywords`
+- `include_patterns`
+- `exclude_patterns`
+- `content_types`
+- `language`
+- `time_window`
+- `min_relevance`
+- `priority`
+- `enabled`
+
+### 支持的筛选逻辑
+
+关键词：
+
+- 包含关键词。
+- 排除关键词。
+- AND。
+- OR。
+- NOT。
+
+内容类型：
+
+- 新闻。
+- 技术文章。
+- 产品公告。
+- Release。
+- Issue。
+- 文档更新。
+- 研究报告。
+- 自定义类型。
+
+时间：
+
+- 最近 6 小时。
+- 最近 24 小时。
+- 最近 3 天。
+- 最近 7 天。
+- 自定义时间范围。
+
+自然语言规则：
+
+允许用户输入：
+
+```
+获取最近24小时内有关Agent开发的内容。
+重点关注MCP、工具调用、框架更新。
+排除营销软文和普通行业宣传。
+```
+
+AI 只负责将自然语言转换为结构化规则。
+
+转换完成后必须允许用户检查和修改。
+
+自然语言规则不得绕过用户设定的预算和安全限制。
+
+## 4.4 ResourceBudget
+
+必须将资源限制拆分为不同维度。
+
+### A. 单来源限制
+
+- 每个 Endpoint 每次采集最大文章数。
+- 每个 Endpoint 每日最大文章数。
+- 单来源最大请求次数。
+- 单来源请求间隔。
+
+### B. 全局采集限制
+
+- 每次任务最大文章数。
+- 每日最大文章数。
+- 最大请求次数。
+- 最大并发数量。
+- 单篇正文最大字节数。
+- 单次任务最大下载数据量。
+
+### C. AI 编译限制
+
+- 单次最大输入 Token。
+- 单次最大输出 Token。
+- 每日最大 Token。
+- 每日 AI 调用次数。
+- 每日费用预算（服务商支持时）。
+
+### D. 最终日报限制
+
+- 最多输出多少条。
+- 每个分类最多多少条。
+- 每个来源最多展示多少条。
+- 最低相关度。
+- 是否允许合并重复事件。
+
+必须明确：
+
+采集 100 条、AI 输入 32000 Token、最终输出 15 条是三个独立限制。
+
+不得将最终输出上限当成采集上限。
+
+### 预算执行规则
+
+1. 创建任务时先生成预算快照。
+2. 采集前检查来源配额。
+3. 采集过程中持续记录消耗。
+4. 达到单来源上限立即停止该来源。
+5. 达到全局上限停止新的采集请求。
+6. Token 预算不足时不得继续提交超预算内容。
+7. 预算不足时按照优先级分配剩余资源。
+8. 任务结束后记录计划值、实际值和停止原因。
+
+超限策略：
+
+- `stop`：达到限制立即停止。
+- `truncate`：保留优先级最高的内容。
+- `warn`：接近限制时提示用户。
+
+其中安全限制和硬性预算不能通过 warn 模式绕过。
+
+### 验收标准
+
+- 每个信息源可独立配置采集上限。
+- 全局任务上限有效。
+- 每日上限有效。
+- Token 输入和输出上限分别生效。
+- 达到限制后不会继续发起超额请求。
+- 并发任务不会突破共享预算。
+- 任务中途失败时已消耗预算记录不丢失。
+- 用户修改预算后只影响后续任务，不篡改历史任务记录。
+- UI 显示计划量、实际量、剩余量和停止原因。
+- 所有预算均有单元测试。
+
+# P3：订阅方案与多信息源调度
+
+## 目标
+
+让用户管理多套独立日报，并允许多个订阅方案复用同一个信息源。
+
+## 4.5 新增模块：Subscription Manager
+
+建议文件：
+
+- `models/subscription_profile.dart`
+- `services/repositories/subscription_repository.dart`
+- `providers/subscription_state.dart`
+- `screens/subscription_management_screen.dart`
+
+### SubscriptionProfile
+
+- `subscription_id`
+- `name`
+- `description`
+- `enabled`
+- `schedule`
+- `collection_policy_ids`
+- `resource_budget_id`
+- `editorial_template_id`
+- `created_at`
+- `updated_at`
+
+例如：
+
+```
+我的订阅
+├── AI技术日报
+│   ├── OpenAI
+│   ├── Anthropic
+│   ├── GitHub
+│   └── 技术博客
+│
+├── 网络安全情报
+│   ├── NVD
+│   ├── CISA
+│   ├── GitHub Security
+│   └── 安全研究机构
+│
+└── 软件工程日报
+    ├── GitHub Releases
+    ├── Flutter
+    ├── Go
+    └── 技术文档
+```
+
+以上仅为示例配置，不得写死在代码中。
+
+### 调度能力
+
+- 手动执行。
+- 每日定时。
+- 每周定时。
+- 网络条件限制。
+- 单来源独立调度。
+- 任务暂停和恢复。
+- 失败任务重试。
+- 相同任务防重复执行。
+
+同一来源被多个订阅使用时，优先复用同一份原始文章，避免重复下载。
+
+但是不同订阅仍然必须保留自己的筛选和编译规则。
+
+### 验收标准
+
+- 用户可以创建多套订阅方案。
+- 每套方案具有独立的信息源和预算。
+- 多套方案可以共享同一个信息源。
+- 共享信息源不会重复存储相同文章。
+- 暂停某个订阅不会影响其他订阅。
+- 删除订阅不会误删其他订阅使用的来源。
+- 定时任务不会重复执行。
+- 手动执行可以覆盖自动调度，但不会造成任务竞争。
+
+# P4：AI Editorial Engine 重构
+
+## 目标
+
+让 AI 从直接根据关键词生成新闻，转变为基于真实采集资料进行编辑。
+
+## 4.6 重构 AiService
+
+当前：
+
+```
+lib/services/ai_service.dart
+```
+
+保留：
+
+- LLM 调用。
+- 重试机制。
+- 离线兜底。
+- 日报生成进度。
+- 缓存机制。
+
+重构：
+
+- `_buildPrompt()`。
+- `generateDailyReportStream()`。
+- `_parseReport()`。
+- `_cacheKey()`。
+
+删除：
+
+- 模拟关键词检索进度。
+- 没有真实来源依据的新闻生成逻辑。
+
+新流程：
+
+```
+CollectionJob
+    ↓
+RawArticle
+    ↓
+ContentFilter
+    ↓
+ArticleDeduplicator
+    ↓
+ArticleRanker
+    ↓
+ResourceBudgetManager
+    ↓
+PromptBuilder
+    ↓
+LlmClient
+    ↓
+EditorialValidator
+    ↓
+DailyReport
+```
+
+### 新增编译模板
+
+`EditorialTemplate`：
+
+- `template_id`
+- `name`
+- `description`
+- `system_prompt`
+- `output_schema`
+- `max_output_items`
+- `max_output_tokens`
+- `enabled`
+
+默认提供：
+
+1. 新闻简报。
+2. 时间线。
+3. 深度分析。
+4. 技术追踪。
+5. 安全情报。
+6. 自定义模板。
+
+### AI 输出要求
+
+每条输出必须具备：
+
+- 标题。
+- 摘要。
+- 详细内容。
+- 原始文章 ID。
+- 来源 URL。
+- 原始发布时间。
+- 采集时间。
+- 事实与推断区分。
+- 可信度状态。
+
+AI 不得虚构来源 URL。
+
+没有来源支持的结论必须明确标记为推断或待核实。
+
+### 多来源事件合并
+
+同一事件由多个网站报道时：
+
+- 合并成一条事件。
+- 保留所有来源。
+- 不重复计算原始文章数量。
+- 不丢失不同来源之间的观点差异。
+
+### 验收标准
+
+- AI 输入必须来自原始文章数据库。
+- 关闭全部采集来源时不能凭空生成实时新闻。
+- 每条生成内容都能追溯原始文章。
+- 来源 URL 必须真实存在于采集记录。
+- 不允许 AI 自行编造发布时间。
+- 多来源重复报道可以合理合并。
+- 重要信息不得因去重而丢失。
+- Token 预算在提交模型请求前得到验证。
+- 模型输出异常时能够拒绝入库并记录错误。
+- 离线兜底必须明确标记为历史回顾，不能冒充实时日报。
+
+# P5：历史内容、缓存与重新编译
+
+## 目标
+
+让用户能够长期积累原始信息，并根据新的偏好和编译模板重新生成日报。
+
+## 4.7 数据存储重构
+
+现有：
+
+- `DailyReport`
+- `NewsItem`
+- `report_response_cache`
+
+继续保留，但需要区分三类数据：
+
+1. 原始文章。
+2. 编译后的日报。
+3. 编译任务记录。
+
+### 缓存键重构
+
+当前 `_cacheKey()` 主要使用：
+
+日期 + 排序后的关键词 + 模型名称。
+
+新缓存键至少包含：
+
+- 订阅方案 ID。
+- 订阅配置版本。
+- 信息源配置版本。
+- 原始文章集合指纹。
+- 采集规则版本。
+- 资源预算相关参数。
+- Prompt 版本。
+- 模型名称。
+- 输出模板版本。
+
+相同输入才允许命中缓存。
+
+不能因为日期相同就返回已经过期的编译结果。
+
+### 历史管理
+
+增加：
+
+- 原始文章查询。
+- 按来源查询。
+- 按订阅方案查询。
+- 按时间查询。
+- 按关键词查询。
+- 日报重新编译。
+- 文章收藏。
+- 文章删除。
+- 原始内容保留策略。
+
+原始文章保留策略必须与日报保留策略分离。
+
+### 验收标准
+
+- 原始文章可以独立于日报保留。
+- 日报重新编译不需要重新采集文章。
+- 修改 Prompt 后不会错误命中旧缓存。
+- 修改订阅方案后不会错误命中旧缓存。
+- 历史编译记录可以查看使用的模型和配置版本。
+- 清理日报不会误删其他订阅正在使用的原始文章。
+- 收藏文章不会被普通清理任务删除。
+
+# P6：信息源质量管理与安全整改
+
+## 目标
+
+允许用户自由添加信息源，同时确保 URL 访问、解析和数据处理具有安全边界。
+
+## 4.8 域名安全模块
+
+现有：
+
+- `domain_security_service.dart`
+- `domain_whitelist_entry.dart`
+- `whitelist_learning_service.dart`
+- `whitelist_screen.dart`
+
+全部保留。
+
+但必须明确：
+
+域名白名单不等于信息源注册表。
+
+用户添加一个网站，只表示他希望订阅该网站，不意味着这个网站已经自动通过所有安全检查。
+
+### 安全要求
+
+1. 只允许 HTTP / HTTPS。
+2. 禁止 localhost。
+3. 禁止访问私有 IPv4 / IPv6 地址。
+4. 禁止访问链路本地、回环和保留地址。
+5. DNS 解析后必须检查目标 IP。
+6. 每次重定向都必须重新进行 URL 和 IP 检查。
+7. 防止 DNS Rebinding。
+8. 防止非标准端口绕过。
+9. 限制响应体大小。
+10. 限制请求超时。
+11. 限制重定向次数。
+12. 禁止将 API Key 或本地文件内容发送给外部网页。
+13. 用户提供的 HTML、RSS、JSON 内容均视为不可信数据。
+14. 网页内容不得通过 Prompt Injection 改变 AI 系统指令。
+
+尤其需要注意：
+
+当前 `DomainSecurityService` 主要通过域名白名单、URL 结构和 IP 字面值进行检查，不能直接认为已经完整解决 SSRF。
+
+必须在真正的网络连接层落实 DNS/IP 检查与重定向防护。
+
+### 质量管理
+
+每个来源应记录：
+
+- 最近成功时间。
+- 最近失败时间。
+- 最近错误。
+- HTTP 状态码。
+- 正文提取成功率。
+- 平均响应时间。
+- 页面结构变化。
+- 连续失败次数。
+
+### 验收标准
+
+- 私有 IP 和本地地址无法访问。
+- DNS 解析到私有 IP 时拒绝访问。
+- 重定向到不安全地址时拒绝访问。
+- 请求大小和超时限制有效。
+- 解析失败不会被伪装成采集成功。
+- 网页 Prompt Injection 不会改变系统指令。
+- API Key 不会进入网页请求或普通日志。
+- 用户可以查看每个信息源的健康状态。
+
+# P7：UI、反馈与数据导入导出
+
+## 目标
+
+让新增能力真正成为可使用的产品功能，而不只是底层服务。
+
+### 新增界面
+
+- 信息源管理。
+- 信息源详情。
+- 订阅方案管理。
+- 采集规则编辑。
+- 资源预算配置。
+- 采集任务历史。
+- AI 编译模板管理。
+
+### 原有界面调整
+
+首页：
+
+- 显示当前订阅。
+- 切换日报。
+- 显示最新编译状态。
+- 查看来源数量和文章数量。
+
+历史页：
+
+- 支持日报历史。
+- 支持原始文章历史。
+- 支持重新编译。
+
+详情页：
+
+- 显示原始来源。
+- 显示发布时间和采集时间。
+- 显示关联文章。
+- 支持打开原始网页。
+
+反馈：
+
+- 内容是否相关。
+- 来源是否可靠。
+- 是否重复。
+- 是否希望增加类似内容。
+- 是否希望减少类似内容。
+
+### 配置导入导出
+
+支持 JSON：
+
+- 订阅方案导出。
+- 信息源配置导出。
+- 规则导出。
+- 编译模板导出。
+- 配置导入和版本校验。
+
+不得导出 API Key、Cookie 或其他认证凭证。
+
+### 验收标准
+
+- 用户可以独立创建和编辑订阅。
+- 可以查看任务执行状态。
+- 可以查看实际采集数量和预算消耗。
+- 原始文章和日报可以分别查询。
+- JSON 导出后可以重新导入。
+- 导入错误配置时给出明确错误。
+- 导入配置不会覆盖用户原有数据。
+- 反馈可以关联到对应文章和订阅。
+
+# 五、数据库迁移计划
+
+当前数据库版本为 v5。
+
+不得修改已经发布的 v1-v5 迁移脚本。
+
+后续按版本追加。
+
+建议：
+
+| 版本 | 迁移内容                                                 |
+| ---- | -------------------------------------------------------- |
+| v6   | subscription_profiles、source_registry、source_endpoints |
+| v7   | collection_policies、resource_budgets                    |
+| v8   | collection_jobs、collection_job_items                    |
+| v9   | raw_articles、article_sources                            |
+| v10  | editorial_templates、editorial_runs                      |
+| v11  | 事件关联及历史追踪扩展                                   |
+
+实际实施时允许合并尚未发布的迁移，但已经发布的迁移不得修改。
+
+### 数据库要求
+
+- 外键约束开启。
+- 为常用查询字段建立索引。
+- URL、内容指纹和任务 ID 设置合理唯一约束。
+- 任务执行状态必须有明确枚举。
+- 迁移失败不得造成旧数据损坏。
+- 新安装与 v5 升级必须得到一致的数据库结构。
+- 数据库迁移必须支持离线回放验证。
+
+原有 `daily_reports`、`user_keywords`、`user_feedback`、`domain_whitelist` 和 `report_response_cache` 不得无理由删除。
+
+# 六、统一任务状态设计
+
+所有采集任务必须使用统一状态：
+
+```
+pending
+   ↓
+running
+   ├── completed
+   ├── partial_success
+   ├── failed
+   ├── cancelled
+   └── budget_exceeded
+```
+
+任务记录必须包括：
+
+- 任务 ID。
+- 订阅 ID。
+- 开始时间。
+- 结束时间。
+- 计划采集量。
+- 实际采集量。
+- 成功数量。
+- 失败数量。
+- 去重数量。
+- Token 消耗。
+- 预算限制。
+- 失败原因。
+- 最终状态。
+
+不能只在 UI 中显示一个百分比，却没有真实任务记录。
+
+# 七、统一验收规范
+
+每个阶段必须完成以下检查：
+
+## 7.1 代码质量
+
+- `dart format`。
+- `flutter analyze`。
+- 对新增业务逻辑编写单元测试。
+- 对数据库迁移编写离线回放测试。
+- 对网络采集编写 Mock 测试。
+- 对安全边界编写专项测试。
+
+## 7.2 功能质量
+
+- 正常输入。
+- 空输入。
+- 非法 URL。
+- 网络超时。
+- 网站返回异常。
+- 重复内容。
+- 超出预算。
+- 并发任务。
+- 用户中途取消。
+- App 重启恢复。
+- 数据库迁移。
+
+## 7.3 不允许的验收方式
+
+以下不能算作完成：
+
+- 只创建了界面。
+- 只创建了 Model。
+- 只有接口，没有真实实现。
+- 采集进度仍然是固定延迟模拟。
+- 使用假数据通过测试。
+- 预算只在 UI 显示，没有实际限制。
+- AI 生成了内容，却无法追溯来源。
+- 新功能能运行，但老用户升级后数据库崩溃。
+
+# 八、Agent 执行工作流
+
+本项目采用分阶段开发。
+
+每次只执行一个阶段，完成验收后再进入下一个阶段。
+
+## 阶段执行要求
+
+1. 先读取当前仓库完整结构。
+2. 检查已有实现，避免重复开发。
+3. 明确本阶段修改文件。
+4. 生成实施计划。
+5. 分模块执行。
+6. 检查新增代码是否真正被调用。
+7. 运行测试。
+8. 检查是否破坏已有功能。
+9. 更新阶段进度。
+10. 只有验收通过才能标记完成。
+
+## Git 提交要求
+
+建议每个阶段独立提交。
+
+提交内容必须包含：
+
+- 业务代码。
+- 数据库迁移。
+- 测试代码。
+- 必要文档。
+
+禁止提交：
+
+- `.dart_tool/`
+- `build/`
+- 临时调试文件。
+- 本地 API Key。
+- 用户私人配置。
+- 未经确认的大量生成产物。
+
+# 九、最终验收目标
+
+daily_news 最终必须能够完成以下完整流程：
+
+```
+用户创建订阅方案
+        ↓
+用户添加任意合法信息源
+        ↓
+系统自动识别或手动配置采集入口
+        ↓
+用户设置获取内容及筛选条件
+        ↓
+用户设置单来源和全局资源上限
+        ↓
+系统执行真实内容采集
+        ↓
+保存原始文章及来源关系
+        ↓
+去重、筛选、排序
+        ↓
+根据 Token 预算组织输入
+        ↓
+AI 根据指定模板编译日报
+        ↓
+验证输出和来源关系
+        ↓
+保存日报及编译历史
+        ↓
+用户阅读、反馈、重新编译
+```
+
+## 最终产品能力清单
+
+- 自定义信息源。
+- 多 Endpoint 管理。
+- URL 自动识别。
+- RSS / Atom 采集。
+- 网页正文提取。
+- Sitemap 页面发现。
+- 自定义关键词和过滤规则。
+- 自定义内容类型。
+- 自定义采集时间范围。
+- 单来源采集上限。
+- 单次任务采集上限。
+- 每日采集上限。
+- Token 输入与输出上限。
+- AI 调用和费用预算。
+- 多订阅方案。
+- 信息源共享。
+- 原始文章持久化。
+- 内容去重。
+- AI 多来源编译。
+- 来源追溯。
+- 多种编译模板。
+- 历史重新编译。
+- 配置导入导出。
+- 采集任务历史。
+- 网络安全检查。
+
+# 十、执行顺序与边界
+
+第一轮只允许执行 P0。
+
+P0 完成并验收后，再执行 P1。
+
+P1 完成并验收后，再执行 P2。
+
+后续阶段同样遵循这一原则。
+
+不要提前实现事件时间线、X 接入、复杂 AI 分析或多设备同步。
+
+这些功能都依赖真实信息源和原始文章数据。
+
+**最终原则：先让用户真正能够控制信息从哪里来、获取什么、获取多少，再让 AI 负责整理和编译。**
+
+本方案是模块级整改计划，不是允许 Agent 一次性重写整个项目的授权。每个阶段必须控制变更范围，保留已有可用能力，并以可验证的测试结果作为完成依据。_��PK.}�F�<o���docProps/app.xml�S�n!��+V�c�iUKT9�rHUKv�3e�zQv�^Vv��~R��ı�XmUN�f�
+���wq���b���يͦ%+�jW�������=+���U�,TlȮ�D,���Q�b�Z"?�u��i�mDzEq6�5��p��s��yY^r���3�*Ȳ�|����N��q��ѯ�q��wF+��ʏF����f������s�9��R��e&���`ϑ��?2�T�q�L��a�1�|M.h��H�Y�E!$�T0�ҋ��OC�=9e(��G
+�O�
+w���啛�'��z����Q6N�As��>_��o�kC�f��)��qFc_'���R��o��t�|�p�Wv'���u���~�����-f�U��`��C!��U�.�-Ze7P�o��!����G��rZ�+�<�M?�G���PK
+!����99[trash]/0000.dat����PK!���p�-xl/_rels/workbook.xml.rels���j�0E�����}=v
+���ٔB���!�Ė�f��_��@H6���s$mw?�N��NC���Y_����U}<��b1�6�w�a"�]������H:�]X��:���ȶ��p��4i|��[�LK�����;�<�T�ZC��Ϡ�)$��n�4��wo�#9��@�iHP��-����%G����=񒞅V�q^�k�=�}<pG$�ǲ�8O<�����PK.}�F�D/���
+xl/styles.xml�UKn�0���
+%�rmCJP� -
+$��%�&Aҩݢ�az�v��d�+t�����^q>zog8���1��H���\��>FLe:�j���w�7��:�r*�b	�2�/�Ob붂�.s�M�ҹՄ�-���T���H���L� ve�m��$��!��+\#Ld�I��z�eZ���s.��VX�lr�P�й�J7��fhM�2T��3��.�)�]<c���ɘЬCط!��Z��	�_\h�,��Z9hP��O����2T:��]zgV.�
+=Py&{�Lm������������ϧߏ�Tr��Sh��@r��~FLJe���l��B����AdO��1�R���|�]�����븤y-���mF/�k�k�Û�zֱ�u�sT
+�p��1|�<p:��ϛk�`0�sNZQ��Ǥ��Zm��|�_��o
+��2��:O0쁲y��7ǚ�6����:�����Ц8B	�=�J�qi��P9�	�Xn%/�AE�5��#5jC�o����Q�]�p����嬠k��v�w�,�k	������� ܝo�		�;"�q7�yP�X��
+O������*
+��?y�3y�h:���t6K�~�_����m��/�`����V��
+X����F�m�KpϨ���*-�t�q'm��Q�{�x�!y��Y�QΆ��U�F=i�ۤ>	��E�%\�]n{��B{�|�Ƹ�[53&v�_z���PK.}�F:�ݗ�c.xl/theme/theme1.xml�ZK��6��W�;~I~�~n��&A�ȑ�i�YJ4Dz7F��^
+H�^
+��CQ @{j�7	��_�P�-Q�ln��$�z��-r�~3i���˃�O\j�b����i`o¦ě���A�a\ o�(�p�\an޼���.�b�=~�LG���b�O�1���{�6c��|��ũ��֥�J�T+��x��!P��fd����4o|f�k��O�'x�4j�P(aE>��}��'�X.|<�+ޥ�q�h����l��Ӡ�hh���eU�b$��BWMB� xe�؂FRQm�F���x3˲�Z;rz��N=˂����~-���8@��|�CF�R�����,�L�
+tJe�Žz�Z·NAl����m��/:����C]�|����mY�J�ʇNAl�k���vϪ�C� ڡ�;�\�k�n�3v��-=�m
+�,��1�|ߤ���@�'�2��3�<�'�E�x�X-�M v%c�Gd�@:Z �qx\���*��V�i˟�T�(�e�g��������d!Z�`���y�4�p�$24�&#5
+�-�͓o~����2����7Ͽ˱3
+������/�e0S������o��幎����I�q17��3�>s���G�����Ю���JJ�Y!�%������`jI.+�:�Rco;�"y��0_���Ҽ��GKo�i��L
+�G�T��.���/P�-�]+C�G�'�{X���`�C�#B����8�	�1:��?"ce��(����D���F�Q-*{�T����#L���@���ri��GH8Z��IR���Sf���s-��>����۰hF�1]���/ȉ��#�XR��N�rZ�C�9I���	�Pd�cBK���9E~�A�~�>$X�Է��`�M�"vٲ�u��3e�Wt���r +��R�	�x�/R���:���@S�B�Z�}���n�
+m�����CK����Qd]��r#������Z�G۷���j�o���ꯝA/{��^�e) w���A|, ���;T�J�bE��>W�PLM�+�_G�9�i���p�����
+��@��>
+T>_���TN�Ʈ�K	�i���X09 �����ZJ��t��ix\.��,�B� G",���p�#B}���������$�����yȧ���8=5*�U
+v"gĜ�u�.�� r>R�oCjCo߼�R� ��r��I)�[�m�I`,����Yu��Qjڞ;�r�z멢$<�.�w��kJ��N&��H��-���*�A\fc��hh�AS->R��z���y����C�^v�Y�74�. T/1sIU���̑�β�z�YˬUmH��h�3�
+
+>�Ȣ\�!:�k ��^�cG5�s�+�y~}�M�9{+օ�Eq'�3A��D�]"�oP�L�$��^��RU�@�v���I��jB�w�UWa�eOO�W<���n �.�!��2*c�$�lc�fl��VD��%L�3=3�t��G���zYF�p�ݺ�����M���ԎU��O�a	��>��RD��~�۔P���
+���>�,��� �T�T� ��x.vF��Į�TH{v��9;Z#?d�R�-{�_��/��v�҂�р���.�h֋����ܤ���?wI0�3�/�̆�9n�������NI�S{����nL�0�X�k�85J�K��z��IW�CLu�N�\�+��^)ANMg�kN�Gk�t�H���0�.�F��[fd���<̡�Qp3Y�7��c��zp�nI�r<���>���0H�q�6)�^��X��e>-�m�[���R����U*4�v�ж�j�o�K�N�Yju �l��r
+]E���[�����k�YpI��.�D]��_�6COk�A����
+�j{P�z�F�٭u
+�Z����v�9xf�Ag�]�Z�~�P+w��V�ci4u�Ri[�v�o��%�\�k`/&�|m�p�?   �� PK   D��N��J�  �     xl/workbook.xml��͎�0������IY@	�R��TU�.�=��!��l���>��H}���
+�������o���z��ݝ�@ߘ�\�G�#�
+]r�����`��uT�Th�r|f�-n��6������v��b��IjG�a
+n*m$up4{b�hikƜ$ÔH��	s���*^��.Zɔ�!�	�z[��4Y�'�9�MPh� b�w���,曽҆��>E���+���VWn(��Jo�(�%/n���=�O�h�|�ҧ	jݺ䎕9Nᨏ�/�i�e��FI��� ��|1�dm��B;��u��Qt�����û�����W�>���|e;�/]��8�S��}��2�i2�$"�dʺ)�N�9��^���Hc������s0̦�S=��d��[�Ƴh|)���'�d�����{���n�Y���$H��8�&�8x�����v�Z/'?���c���<͇G�jj���� �=����P\Tw!��7;e ��   �� PK   ��FFp|  �     xl/worksheets/sheet1.xml���n�0 �{�Bн�ӭ��	�z(0l��L�B$ѐ��y��H{��v�7S�>�G�Ym^�WϘ��X�EQj��R�bW駟���Ze�؀���>a֛���Hi�{DV�\�yX�m�rAF��R
+����!!4ӥ��MY~2\Գ�L�1�m��-�C��3��K��wC>k��������R���w|��3��o��l�L-r��5�m����Z�|�"%��p��J�U㤉q�*a[�/m��iD��J��@1�?Уeld[Z�k���c������\��Y�M���T�-<��Wt]�B�J�c����le��7�������:|�Թ���vʽ�*�XY�7�0
+w��L���P�]�j���2�w��  �� PK     ! 	E�?  Z     docProps/core.xml��_k�0���%�m�����
+�&�p�-$W
+k��d���K[�*�2�{N~��K��IV�X'�*IR�b�u(��v/P�<U�VZA�phU����dL[x�ڀ�\H�e����0v���$8T��J������ O�t�%xʩ���f �3��i�m�8�P��&	�^V��:e��7&�t�;fs֋����`��:��]�������[7j,T�+��9˘�-q
+��4ǣj���:�	����M��5κ�=
+x�d}�>=oר��d��8�m�"#�l��ٶ�z�&����_��x���C�  �� PK-      ! �S��N                     [Content_Types].xmlPK-      ! �U0#�   L                 _rels/.relsPK-      ! �<o��  �               �  docProps/app.xmlPK- 
+       ! ����9  9               |  [trash]/0000.datPK-      ! ���p�   -               �  xl/_rels/workbook.xml.relsPK-      ! �D/��  �  
+             �  xl/styles.xmlPK-      ! :�ݗ�  c.               �	  xl/theme/theme1.xmlPK-      ! ��J�  �               �  xl/workbook.xmlPK-      ! Fp|  �                 xl/worksheets/sheet1.xmlPK-      ! 	E�?  Z               �  docProps/core.xmlPK    
+ 
+ |  8    

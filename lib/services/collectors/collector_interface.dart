@@ -7,8 +7,9 @@ import 'package:dio/dio.dart';
 import '../../core/log.dart';
 import '../../models/raw_article.dart';
 import '../../models/source_endpoint.dart';
-import '../discovery/source_detector.dart';
 import '../extraction/content_normalizer.dart';
+import '../security/secure_http_client.dart';
+import '../security/url_security_policy.dart';
 
 /// 采集过程中的可恢复错误（不安全地址、超限、重定向、超时、HTTP 异常）。
 class CollectionFetchException implements Exception {
@@ -64,14 +65,20 @@ abstract class ContentFetcher {
   });
 }
 
-/// 受限 HTTP 取数器：
-/// - 仅 HTTP/HTTPS 且通过 [SourceDetector.requireSafeUrl] 结构校验；
-/// - 不跟随重定向（每次跳转都必须重新经过安全校验，完整防护属于 P6）；
+/// 受限 HTTP 取数器（P3.1-A 统一安全策略接入）：
+/// - 仅 HTTP/HTTPS 且通过 [UrlSecurityPolicy.validateStructure] 结构校验；
+/// - 默认 Dio 由 [SecureHttpClient.createDio] 构造，每次请求实时执行
+///   DNS 解析与全量公网 IP 判定，并禁止自动重定向（逐跳重校验）；
 /// - 流式读取并在超过 [maxBytes] 时立即中断，避免无节制下载；
 /// - 不携带任何 API Key、Cookie 或本地文件。
+///
+/// 注入自定义 [dio] 仅用于单测桩；生产路径始终使用安全 Dio。
 class SafeContentFetcher implements ContentFetcher {
-  SafeContentFetcher({Dio? dio}) : _dio = dio ?? Dio();
+  SafeContentFetcher({Dio? dio, UrlSecurityPolicy? policy})
+      : _policy = policy ?? const UrlSecurityPolicy(),
+        _dio = dio ?? SecureHttpClient.createDio(policy: policy);
 
+  final UrlSecurityPolicy _policy;
   final Dio _dio;
 
   static const int defaultMaxBytes = 2 * 1024 * 1024;
@@ -86,7 +93,7 @@ class SafeContentFetcher implements ContentFetcher {
   }) async {
     Uri safe;
     try {
-      safe = SourceDetector.requireSafeUrl(uri.toString());
+      safe = _policy.validateStructure(uri.toString());
     } catch (e) {
       throw CollectionFetchException('拒绝访问不安全地址：$e');
     }

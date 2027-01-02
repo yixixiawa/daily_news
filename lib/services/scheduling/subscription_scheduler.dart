@@ -4,8 +4,10 @@ import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../models/scheduled_task_run.dart';
 import '../../models/subscription_schedule.dart';
+import '../../models/task/task_record.dart';
 import '../repositories/schedule_repository.dart';
 import '../repositories/subscription_repository.dart';
+import '../task/task_orchestrator.dart';
 
 /// 一次调度或手动执行的任务上下文。
 class ScheduleExecutionContext {
@@ -63,11 +65,15 @@ class SubscriptionScheduler {
     DateTime Function()? clock,
     this.retryDelay = const Duration(minutes: 5),
     this.maxAttempts = 2,
+    this.orchestrator,
   }) : _clock = clock ?? DateTime.now;
 
   final ScheduleRepository schedules;
   final SubscriptionRepository subscriptions;
   final ScheduleTaskRunner runner;
+
+  /// P3.1-D：接入统一任务队列后，认领的时间槽只投递任务，不在此直接执行采集。
+  final TaskOrchestrator? orchestrator;
   final Duration retryDelay;
   final int maxAttempts;
   final DateTime Function() _clock;
@@ -236,6 +242,14 @@ class SubscriptionScheduler {
     });
   }
 
+  TaskRunStatus _taskStatusToRunStatus(TaskStatus status) => switch (status) {
+    TaskStatus.completed => TaskRunStatus.completed,
+    TaskStatus.partialSuccess => TaskRunStatus.partialSuccess,
+    TaskStatus.cancelled => TaskRunStatus.cancelled,
+    TaskStatus.interrupted => TaskRunStatus.failed,
+    _ => TaskRunStatus.failed,
+  };
+
   Future<bool> _stillEnabled(SubscriptionSchedule schedule) async {
     final subscription = await subscriptions.getById(schedule.subscriptionId);
     if (subscription == null || !subscription.profile.enabled) return false;
@@ -249,7 +263,41 @@ class SubscriptionScheduler {
   ) async {
     ScheduleExecutionResult result;
     try {
-      result = await runner(context);
+      final queue = orchestrator;
+      if (queue != null) {
+        // §2.7：调度器只负责发现与原子认领，实际执行投递统一队列。
+        final task = await queue.submitAndWait(
+          TaskCommand(
+            type: TaskType.subscriptionCollection,
+            dedupeKey: 'slot:${run.runId}',
+            subscriptionId: context.subscriptionId,
+            sourceId: context.sourceId,
+            payload: {
+              'runId': run.runId,
+              'trigger': context.trigger.value,
+              'scheduledAt': context.now.toUtc().toIso8601String(),
+            },
+          ),
+        );
+        final inserted =
+            int.tryParse('${task.resultSummary['inserted'] ?? 0}') ?? 0;
+        final updated =
+            int.tryParse('${task.resultSummary['updated'] ?? 0}') ?? 0;
+        final filtered =
+            int.tryParse('${task.resultSummary['filtered'] ?? 0}') ?? 0;
+        final requests =
+            int.tryParse('${task.resultSummary['requests'] ?? 0}') ?? 0;
+        result = ScheduleExecutionResult(
+          status: _taskStatusToRunStatus(task.status),
+          inserted: inserted,
+          updated: updated,
+          filtered: filtered,
+          requests: requests,
+          error: task.error,
+        );
+      } else {
+        result = await runner(context);
+      }
     } catch (e, st) {
       AppLog.fail(Layers.collector, 'SubscriptionScheduler.execute', e, st);
       result = ScheduleExecutionResult(

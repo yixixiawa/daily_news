@@ -18,6 +18,7 @@ import '../services/preferences_service.dart';
 import '../services/report_parser.dart';
 import '../services/tts_service.dart';
 import '../services/whitelist_learning_service.dart';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 /// 全局应用状态
@@ -37,6 +38,7 @@ class AppState extends ChangeNotifier {
 
   // ---------- 日报 ----------
   DailyReport? todayReport;
+
   /// 今日日报结构化后的新闻条目（供卡片列表与详情页路由消费）
   List<NewsItem> todayItems = const [];
   List<DailyReport> history = [];
@@ -47,6 +49,7 @@ class AppState extends ChangeNotifier {
   // ---------- 阅读体验 ----------
   /// 输出详略：brief（精简要点）/ detailed（完整正文）
   String detailLevel = ReportDetailLevel.detailed;
+
   /// 生成完成后是否自动语音播报
   bool autoTts = false;
 
@@ -67,8 +70,10 @@ class AppState extends ChangeNotifier {
   // ---------- 历史存储策略 ----------
   /// 历史日报保留天数（0 = 永久保留，不清理）
   int retentionDays = PreferencesService.defaultRetentionDays;
+
   /// 当前库中日报总条数（设置页展示）
   int storedReportCount = 0;
+
   /// 存储占用概况（条数 + 估算占用空间，设置页展示）
   StorageStats storageStats = const StorageStats();
 
@@ -102,9 +107,9 @@ class AppState extends ChangeNotifier {
     await step('loadKeywords', loadKeywords);
     // 保留策略需先于 loadHistory / 清理，否则会按默认值截断列表
     await step('loadRetention', loadRetention);
-      // 阅读偏好需在渲染日报前就绪（详略模式、自动朗读）
-      await step('loadReadingPrefs', loadReadingPrefs);
-      await step('loadThemeMode', loadThemeMode);
+    // 阅读偏好需在渲染日报前就绪（详略模式、自动朗读）
+    await step('loadReadingPrefs', loadReadingPrefs);
+    await step('loadThemeMode', loadThemeMode);
     await step('loadTodayReport', loadTodayReport);
     await step('loadHistory', loadHistory);
     await step('loadFeedbackCounts', loadFeedbackCounts);
@@ -136,7 +141,10 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'loadKeywords');
     try {
       keywords = await AppLog.trace(
-          Layers.db, 'getAllKeywords', () => _db.getAllKeywords());
+        Layers.db,
+        'getAllKeywords',
+        () => _db.getAllKeywords(),
+      );
       notifyListeners();
       AppLog.exit(Layers.state, 'loadKeywords', '${keywords.length} 个');
     } catch (e, st) {
@@ -150,8 +158,11 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     AppLog.enter(Layers.state, 'addKeyword', trimmed);
     try {
-      await AppLog.trace(Layers.db, 'insertKeyword',
-          () => _db.insertKeyword(UserKeyword(keyword: trimmed)));
+      await AppLog.trace(
+        Layers.db,
+        'insertKeyword',
+        () => _db.insertKeyword(UserKeyword(keyword: trimmed)),
+      );
       await loadKeywords();
       AppLog.exit(Layers.state, 'addKeyword');
     } catch (e, st) {
@@ -163,7 +174,11 @@ class AppState extends ChangeNotifier {
   Future<void> removeKeyword(String kw) async {
     AppLog.enter(Layers.state, 'removeKeyword', kw);
     try {
-      await AppLog.trace(Layers.db, 'deleteKeyword', () => _db.deleteKeyword(kw));
+      await AppLog.trace(
+        Layers.db,
+        'deleteKeyword',
+        () => _db.deleteKeyword(kw),
+      );
       await loadKeywords();
       AppLog.exit(Layers.state, 'removeKeyword');
     } catch (e, st) {
@@ -176,8 +191,11 @@ class AppState extends ChangeNotifier {
   Future<void> setKeywordWeight(String keyword, int weight) async {
     AppLog.enter(Layers.state, 'setKeywordWeight', '$keyword=$weight');
     try {
-      await AppLog.trace(Layers.db, 'setKeywordWeight',
-          () => _db.setKeywordWeight(keyword, weight));
+      await AppLog.trace(
+        Layers.db,
+        'setKeywordWeight',
+        () => _db.setKeywordWeight(keyword, weight),
+      );
       await loadKeywords();
       AppLog.exit(Layers.state, 'setKeywordWeight');
     } catch (e, st) {
@@ -191,10 +209,16 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty || trimmed == oldKw) return;
     AppLog.enter(Layers.state, 'renameKeyword', '$oldKw→$trimmed');
     try {
-      await AppLog.trace(Layers.db, 'insertKeyword',
-          () => _db.insertKeyword(UserKeyword(keyword: trimmed)));
       await AppLog.trace(
-          Layers.db, 'deleteKeyword', () => _db.deleteKeyword(oldKw));
+        Layers.db,
+        'insertKeyword',
+        () => _db.insertKeyword(UserKeyword(keyword: trimmed)),
+      );
+      await AppLog.trace(
+        Layers.db,
+        'deleteKeyword',
+        () => _db.deleteKeyword(oldKw),
+      );
       await loadKeywords();
       AppLog.exit(Layers.state, 'renameKeyword');
     } catch (e, st) {
@@ -216,16 +240,25 @@ class AppState extends ChangeNotifier {
     try {
       final today = _todayStr();
       todayReport = await AppLog.trace(
-          Layers.db, 'getReportByDate', () => _db.getReportByDate(today),
-          detail: today);
+        Layers.db,
+        'getReportByDate',
+        () => _db.getReportByDate(today),
+        detail: today,
+      );
       todayRating = todayReport?.id == null
           ? null
-          : await AppLog.trace(Layers.db, 'getRatingForReport',
-              () => _db.getRatingForReport(todayReport!.id!));
+          : await AppLog.trace(
+              Layers.db,
+              'getRatingForReport',
+              () => _db.getRatingForReport(todayReport!.id!),
+            );
       _refreshTodayItems();
       notifyListeners();
-      AppLog.exit(Layers.state, 'loadTodayReport',
-          todayReport == null ? '无' : '命中 id=${todayReport!.id}');
+      AppLog.exit(
+        Layers.state,
+        'loadTodayReport',
+        todayReport == null ? '无' : '命中 id=${todayReport!.id}',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'loadTodayReport', e, st);
       rethrow;
@@ -234,8 +267,11 @@ class AppState extends ChangeNotifier {
 
   /// 流式生成今日日报，实时更新进度（供骨架屏/进度条消费）
   Future<void> generateTodayReport({bool forceRefresh = false}) async {
-    AppLog.enter(Layers.state, 'generateTodayReport',
-        'forceRefresh=$forceRefresh');
+    AppLog.enter(
+      Layers.state,
+      'generateTodayReport',
+      'forceRefresh=$forceRefresh',
+    );
     isLoadingReport = true;
     reportError = null;
     todayFromCache = false;
@@ -246,11 +282,23 @@ class AppState extends ChangeNotifier {
 
     DailyReport? result;
     try {
-      await for (final step
-          in _ai.generateDailyReportStream(
+      // 当前编译模板与订阅方案：决定「用哪套规则/哪些源/哪种模板」编译
+      String? templateId;
+      String? subscriptionId;
+      try {
+        templateId = await PreferencesService.instance
+            .getActiveEditorialTemplateId();
+        subscriptionId = await PreferencesService.instance
+            .getActiveSubscriptionId();
+      } catch (e, st) {
+        AppLog.fail(Layers.state, 'generateTodayReport·读取编译偏好', e, st);
+      }
+      await for (final step in _ai.generateDailyReportStream(
         keywords: keywordValues,
         feedbackContext: keywordFeedbackCounts,
         forceRefresh: forceRefresh,
+        templateId: templateId,
+        subscriptionId: subscriptionId,
       )) {
         generationStage = step.stage;
         generationCurrent = step.current;
@@ -265,11 +313,17 @@ class AppState extends ChangeNotifier {
       if (result == null) throw Exception(reportError ?? '日报生成失败');
 
       final id = await AppLog.trace(
-          Layers.db, 'insertReport', () => _db.insertReport(result!));
+        Layers.db,
+        'insertReport',
+        () => _db.insertReport(result!),
+      );
       final saved = result.copyWithId(id);
       // 多设备同步占位：本地生成后标记为待同步
-      await AppLog.trace(Layers.db, 'updateReportSyncStatus',
-          () => _db.updateReportSyncStatus(id, 'pending'));
+      await AppLog.trace(
+        Layers.db,
+        'updateReportSyncStatus',
+        () => _db.updateReportSyncStatus(id, 'pending'),
+      );
       todayReport = saved;
       todayRating = null;
       offlineMode = false;
@@ -278,11 +332,13 @@ class AppState extends ChangeNotifier {
       unawaited(learnDomainsFrom(saved));
       // 自动语音播报（用户开启后，生成完毕即朗读摘要）
       if (autoTts && saved.summary.isNotEmpty) {
-        unawaited(TtsService.instance
-            .speak('${saved.title}。${saved.summary}')
-            .catchError((Object e, StackTrace st) {
-          AppLog.fail(Layers.tts, 'autoSpeak', e, st);
-        }));
+        unawaited(
+          TtsService.instance
+              .speak('${saved.title}。${saved.summary}')
+              .catchError((Object e, StackTrace st) {
+                AppLog.fail(Layers.tts, 'autoSpeak', e, st);
+              }),
+        );
       }
       AppLog.exit(Layers.state, 'generateTodayReport', '成功 id=$id');
     } catch (e, st) {
@@ -292,7 +348,10 @@ class AppState extends ChangeNotifier {
         AppLog.warn(Layers.state, 'generateTodayReport 转离线兜底');
         final fallback = await _ai.generateOfflineReport();
         final id = await AppLog.trace(
-            Layers.db, 'insertReport', () => _db.insertReport(fallback));
+          Layers.db,
+          'insertReport',
+          () => _db.insertReport(fallback),
+        );
         todayReport = fallback.copyWithId(id);
         offlineMode = true;
         reportError = e.toString();
@@ -318,7 +377,11 @@ class AppState extends ChangeNotifier {
         await refreshCacheInfo();
       } catch (e, st) {
         AppLog.fail(
-            Layers.state, 'generateTodayReport·refreshCacheInfo', e, st);
+          Layers.state,
+          'generateTodayReport·refreshCacheInfo',
+          e,
+          st,
+        );
       }
       notifyListeners();
     }
@@ -333,7 +396,10 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'refreshCacheInfo');
     try {
       cacheCount = await AppLog.trace(
-          Layers.db, 'getCacheCount', () => _db.getCacheCount());
+        Layers.db,
+        'getCacheCount',
+        () => _db.getCacheCount(),
+      );
       notifyListeners();
       AppLog.exit(Layers.state, 'refreshCacheInfo', '$cacheCount 条');
     } catch (e, st) {
@@ -347,7 +413,10 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'clearCache');
     try {
       await AppLog.trace(
-          Layers.db, 'clearReportCache', () => _db.clearReportCache());
+        Layers.db,
+        'clearReportCache',
+        () => _db.clearReportCache(),
+      );
       await refreshCacheInfo();
       AppLog.exit(Layers.state, 'clearCache');
     } catch (e, st) {
@@ -385,7 +454,8 @@ class AppState extends ChangeNotifier {
     if (await prefs.isPreloadWifiOnly()) {
       try {
         final results = await Connectivity().checkConnectivity();
-        final onUnmetered = results.contains(ConnectivityResult.wifi) ||
+        final onUnmetered =
+            results.contains(ConnectivityResult.wifi) ||
             results.contains(ConnectivityResult.ethernet);
         if (!onUnmetered) {
           AppLog.exit(Layers.state, '_maybePreload', '非 WiFi 环境，跳过');
@@ -406,19 +476,37 @@ class AppState extends ChangeNotifier {
     isPreloading = true;
     notifyListeners();
     try {
+      String? templateId;
+      String? subscriptionId;
+      try {
+        templateId = await PreferencesService.instance
+            .getActiveEditorialTemplateId();
+        subscriptionId = await PreferencesService.instance
+            .getActiveSubscriptionId();
+      } catch (e, st) {
+        AppLog.fail(Layers.state, '_maybePreload·读取编译偏好', e, st);
+      }
       DailyReport? report;
       await for (final step in _ai.generateDailyReportStream(
         keywords: keywordValues,
         feedbackContext: keywordFeedbackCounts,
         forceRefresh: false,
+        templateId: templateId,
+        subscriptionId: subscriptionId,
       )) {
         if (step.report != null) report = step.report;
       }
       if (report != null) {
         final id = await AppLog.trace(
-            Layers.db, 'insertReport', () => _db.insertReport(report!));
-        await AppLog.trace(Layers.db, 'updateReportSyncStatus',
-            () => _db.updateReportSyncStatus(id, 'pending'));
+          Layers.db,
+          'insertReport',
+          () => _db.insertReport(report!),
+        );
+        await AppLog.trace(
+          Layers.db,
+          'updateReportSyncStatus',
+          () => _db.updateReportSyncStatus(id, 'pending'),
+        );
         // 若用户当前尚未看到今日日报，则直接展示预加载结果
         if (todayReport == null) {
           todayReport = report.copyWithId(id);
@@ -450,8 +538,11 @@ class AppState extends ChangeNotifier {
   Future<void> loadRetention() async {
     AppLog.enter(Layers.state, 'loadRetention');
     try {
-      retentionDays = await AppLog.trace(Layers.pref, 'getRetentionDays',
-          () => PreferencesService.instance.getRetentionDays());
+      retentionDays = await AppLog.trace(
+        Layers.pref,
+        'getRetentionDays',
+        () => PreferencesService.instance.getRetentionDays(),
+      );
       await refreshStorageInfo();
       AppLog.exit(Layers.state, 'loadRetention', '保留 $retentionDays 天');
     } catch (e, st) {
@@ -465,12 +556,21 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'refreshStorageInfo');
     try {
       storedReportCount = await AppLog.trace(
-          Layers.db, 'countReports', () => _db.countReports());
+        Layers.db,
+        'countReports',
+        () => _db.countReports(),
+      );
       storageStats = await AppLog.trace(
-          Layers.db, 'getStorageStats', () => _db.getStorageStats());
+        Layers.db,
+        'getStorageStats',
+        () => _db.getStorageStats(),
+      );
       notifyListeners();
-      AppLog.exit(Layers.state, 'refreshStorageInfo',
-          '$storedReportCount 条 · ${storageStats.sizeText}');
+      AppLog.exit(
+        Layers.state,
+        'refreshStorageInfo',
+        '$storedReportCount 条 · ${storageStats.sizeText}',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'refreshStorageInfo', e, st);
       rethrow;
@@ -483,14 +583,20 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'setRetentionDays', 'days=$days');
     try {
       final normalized = PreferencesService.normalizeRetentionDays(days);
-      await AppLog.trace(Layers.pref, 'saveRetentionDays',
-          () => PreferencesService.instance.saveRetentionDays(normalized));
+      await AppLog.trace(
+        Layers.pref,
+        'saveRetentionDays',
+        () => PreferencesService.instance.saveRetentionDays(normalized),
+      );
       retentionDays = normalized;
       final purged = await purgeExpiredNow();
       await loadHistory();
       notifyListeners();
-      AppLog.exit(Layers.state, 'setRetentionDays',
-          '保留 $retentionDays 天 · 清理 $purged 条');
+      AppLog.exit(
+        Layers.state,
+        'setRetentionDays',
+        '保留 $retentionDays 天 · 清理 $purged 条',
+      );
       return purged;
     } catch (e, st) {
       AppLog.fail(Layers.state, 'setRetentionDays', e, st);
@@ -505,11 +611,17 @@ class AppState extends ChangeNotifier {
   Future<int> purgeExpiredNow() async {
     AppLog.enter(Layers.state, 'purgeExpiredNow', '保留 $retentionDays 天');
     try {
-      final n = await AppLog.trace(Layers.db, 'purgeExpiredRecords',
-          () => _db.purgeExpiredRecords(retentionDays: retentionDays));
+      final n = await AppLog.trace(
+        Layers.db,
+        'purgeExpiredRecords',
+        () => _db.purgeExpiredRecords(retentionDays: retentionDays),
+      );
       // 日报都超期了，对应日期的生成缓存同样无意义，一并清掉
-      await AppLog.trace(Layers.db, 'purgeExpiredCache',
-          () => _db.purgeExpiredCache(retentionDays: retentionDays));
+      await AppLog.trace(
+        Layers.db,
+        'purgeExpiredCache',
+        () => _db.purgeExpiredCache(retentionDays: retentionDays),
+      );
       await refreshStorageInfo();
       AppLog.exit(Layers.state, 'purgeExpiredNow', '清理 $n 条');
       return n;
@@ -525,17 +637,28 @@ class AppState extends ChangeNotifier {
 
   /// 提交反馈：写入反馈表 + 动态调整关键词权重
   Future<void> submitFeedback(
-      int reportId, String keyword, FeedbackType type) async {
+    int reportId,
+    String keyword,
+    FeedbackType type,
+  ) async {
     AppLog.enter(Layers.state, 'submitFeedback', '$reportId/$keyword/$type');
     try {
-      await AppLog.trace(Layers.db, 'insertFeedback',
-          () => _db.insertFeedback(UserFeedback(
-        reportId: reportId,
-        keyword: keyword,
-        feedbackType: type,
-      )));
-      await AppLog.trace(Layers.db, 'updateKeywordWeight',
-          () => _db.updateKeywordWeight(keyword, type.weightDelta));
+      await AppLog.trace(
+        Layers.db,
+        'insertFeedback',
+        () => _db.insertFeedback(
+          UserFeedback(
+            reportId: reportId,
+            keyword: keyword,
+            feedbackType: type,
+          ),
+        ),
+      );
+      await AppLog.trace(
+        Layers.db,
+        'updateKeywordWeight',
+        () => _db.updateKeywordWeight(keyword, type.weightDelta),
+      );
       await Future.wait([loadKeywords(), loadFeedbackCounts()]);
       AppLog.exit(Layers.state, 'submitFeedback');
     } catch (e, st) {
@@ -548,9 +671,15 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'loadFeedbackCounts');
     try {
       keywordFeedbackCounts = await AppLog.trace(
-          Layers.db, 'keywordFeedbackCounts', () => _db.keywordFeedbackCounts());
-      AppLog.exit(Layers.state, 'loadFeedbackCounts',
-          '${keywordFeedbackCounts.length} 个关键词');
+        Layers.db,
+        'keywordFeedbackCounts',
+        () => _db.keywordFeedbackCounts(),
+      );
+      AppLog.exit(
+        Layers.state,
+        'loadFeedbackCounts',
+        '${keywordFeedbackCounts.length} 个关键词',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'loadFeedbackCounts', e, st);
       rethrow;
@@ -565,8 +694,11 @@ class AppState extends ChangeNotifier {
     if (todayReport?.id == null) return;
     AppLog.enter(Layers.state, 'submitRating', 'rating=$rating');
     try {
-      await AppLog.trace(Layers.db, 'insertRating',
-          () => _db.insertRating(todayReport!.id!, rating));
+      await AppLog.trace(
+        Layers.db,
+        'insertRating',
+        () => _db.insertRating(todayReport!.id!, rating),
+      );
       todayRating = rating;
       ratingsByReport[todayReport!.id!] = rating;
       notifyListeners();
@@ -587,9 +719,12 @@ class AppState extends ChangeNotifier {
     }
     try {
       for (final id in ids) {
-        final r = await AppLog.trace(Layers.db, 'getRatingForReport',
-            () => _db.getRatingForReport(id),
-            detail: 'id=$id');
+        final r = await AppLog.trace(
+          Layers.db,
+          'getRatingForReport',
+          () => _db.getRatingForReport(id),
+          detail: 'id=$id',
+        );
         if (r != null) map[id] = r;
       }
       ratingsByReport
@@ -614,12 +749,21 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'refreshSuggestions');
     try {
       suggestions = await AppLog.trace(
-          Layers.ai, 'suggestKeywords', () => _ai.suggestKeywords());
-      await AppLog.trace(Layers.db, 'replaceSuggestions',
-          () => _db.replaceSuggestions(suggestions));
+        Layers.ai,
+        'suggestKeywords',
+        () => _ai.suggestKeywords(),
+      );
+      await AppLog.trace(
+        Layers.db,
+        'replaceSuggestions',
+        () => _db.replaceSuggestions(suggestions),
+      );
       notifyListeners();
-      AppLog.exit(Layers.state, 'refreshSuggestions',
-          '${suggestions.length} 条');
+      AppLog.exit(
+        Layers.state,
+        'refreshSuggestions',
+        '${suggestions.length} 条',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'refreshSuggestions', e, st);
       rethrow;
@@ -630,9 +774,15 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'refreshSuggestionsCache');
     try {
       suggestions = await AppLog.trace(
-          Layers.db, 'getSuggestions', () => _db.getSuggestions());
-      AppLog.exit(Layers.state, 'refreshSuggestionsCache',
-          '${suggestions.length} 条');
+        Layers.db,
+        'getSuggestions',
+        () => _db.getSuggestions(),
+      );
+      AppLog.exit(
+        Layers.state,
+        'refreshSuggestionsCache',
+        '${suggestions.length} 条',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'refreshSuggestionsCache', e, st);
       rethrow;
@@ -644,8 +794,11 @@ class AppState extends ChangeNotifier {
     try {
       await addKeyword(keyword);
       suggestions = suggestions.where((s) => s.keyword != keyword).toList();
-      await AppLog.trace(Layers.db, 'replaceSuggestions',
-          () => _db.replaceSuggestions(suggestions));
+      await AppLog.trace(
+        Layers.db,
+        'replaceSuggestions',
+        () => _db.replaceSuggestions(suggestions),
+      );
       notifyListeners();
       AppLog.exit(Layers.state, 'acceptSuggestion');
     } catch (e, st) {
@@ -658,8 +811,11 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'dismissSuggestion', keyword);
     try {
       suggestions = suggestions.where((s) => s.keyword != keyword).toList();
-      await AppLog.trace(Layers.db, 'replaceSuggestions',
-          () => _db.replaceSuggestions(suggestions));
+      await AppLog.trace(
+        Layers.db,
+        'replaceSuggestions',
+        () => _db.replaceSuggestions(suggestions),
+      );
       notifyListeners();
       AppLog.exit(Layers.state, 'dismissSuggestion');
     } catch (e, st) {
@@ -679,9 +835,12 @@ class AppState extends ChangeNotifier {
         : retentionDays.clamp(30, _historyLoadCap).toInt();
     AppLog.enter(Layers.state, 'loadHistory', 'limit=$limit');
     try {
-      history = await AppLog.trace(Layers.db, 'getReportHistory',
-          () => _db.getReportHistory(limit: limit),
-          detail: 'limit=$limit');
+      history = await AppLog.trace(
+        Layers.db,
+        'getReportHistory',
+        () => _db.getReportHistory(limit: limit),
+        detail: 'limit=$limit',
+      );
       notifyListeners();
       AppLog.exit(Layers.state, 'loadHistory', '${history.length} 条');
     } catch (e, st) {
@@ -694,16 +853,22 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'searchHistory', query);
     // 不在此处 try/catch：交由调用方（历史页）处理错误，但先打点便于追踪
     return AppLog.trace(
-        Layers.db, 'searchReports', () => _db.searchReports(query),
-        detail: query);
+      Layers.db,
+      'searchReports',
+      () => _db.searchReports(query),
+      detail: query,
+    );
   }
 
   Future<void> toggleFavorite(DailyReport report) async {
     if (report.id == null) return;
     AppLog.enter(Layers.state, 'toggleFavorite', 'id=${report.id}');
     try {
-      await AppLog.trace(Layers.db, 'toggleFavorite',
-          () => _db.toggleFavorite(report.id!, !report.isFavorite));
+      await AppLog.trace(
+        Layers.db,
+        'toggleFavorite',
+        () => _db.toggleFavorite(report.id!, !report.isFavorite),
+      );
       await Future.wait([loadTodayReport(), loadHistory()]);
       AppLog.exit(Layers.state, 'toggleFavorite');
     } catch (e, st) {
@@ -732,8 +897,11 @@ class AppState extends ChangeNotifier {
       detailLevel = await prefs.getDetailLevel();
       autoTts = await prefs.isAutoTts();
       notifyListeners();
-      AppLog.exit(Layers.state, 'loadReadingPrefs',
-          '${ReportDetailLevel.label(detailLevel)} · autoTts=$autoTts');
+      AppLog.exit(
+        Layers.state,
+        'loadReadingPrefs',
+        '${ReportDetailLevel.label(detailLevel)} · autoTts=$autoTts',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'loadReadingPrefs', e, st);
     }
@@ -795,14 +963,21 @@ class AppState extends ChangeNotifier {
   Future<void> loadWhitelist() async {
     AppLog.enter(Layers.state, 'loadWhitelist');
     try {
-      whitelist = await AppLog.trace(Layers.db, 'getAllWhitelistEntries',
-          () => _db.getAllWhitelistEntries());
+      whitelist = await AppLog.trace(
+        Layers.db,
+        'getAllWhitelistEntries',
+        () => _db.getAllWhitelistEntries(),
+      );
       // 待确认建议是全量规则的子集，直接派生，避免多一次数据库往返
-      pendingWhitelist =
-          whitelist.where((e) => e.status == WhitelistStatus.pending).toList();
+      pendingWhitelist = whitelist
+          .where((e) => e.status == WhitelistStatus.pending)
+          .toList();
       notifyListeners();
-      AppLog.exit(Layers.state, 'loadWhitelist',
-          '${whitelist.length} 条 / 待确认 ${pendingWhitelist.length} 条');
+      AppLog.exit(
+        Layers.state,
+        'loadWhitelist',
+        '${whitelist.length} 条 / 待确认 ${pendingWhitelist.length} 条',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'loadWhitelist', e, st);
     }
@@ -811,8 +986,12 @@ class AppState extends ChangeNotifier {
   Future<int> addWhitelist(String pattern) async {
     AppLog.enter(Layers.state, 'addWhitelist', pattern);
     try {
-      final n = await AppLog.trace(Layers.db, 'addWhitelistEntry',
-          () => _db.addWhitelistEntry(pattern.trim()), detail: pattern);
+      final n = await AppLog.trace(
+        Layers.db,
+        'addWhitelistEntry',
+        () => _db.addWhitelistEntry(pattern.trim()),
+        detail: pattern,
+      );
       await loadWhitelist();
       AppLog.exit(Layers.state, 'addWhitelist', '影响 $n 行');
       return n;
@@ -826,7 +1005,10 @@ class AppState extends ChangeNotifier {
     AppLog.enter(Layers.state, 'removeWhitelist', 'id=$id');
     try {
       final n = await AppLog.trace(
-          Layers.db, 'removeWhitelistEntry', () => _db.removeWhitelistEntry(id));
+        Layers.db,
+        'removeWhitelistEntry',
+        () => _db.removeWhitelistEntry(id),
+      );
       await loadWhitelist();
       AppLog.exit(Layers.state, 'removeWhitelist', '删除 $n 行');
       return n;
@@ -839,8 +1021,11 @@ class AppState extends ChangeNotifier {
   Future<int> setWhitelistActive(int id, bool active) async {
     AppLog.enter(Layers.state, 'setWhitelistActive', 'id=$id active=$active');
     try {
-      final n = await AppLog.trace(Layers.db, 'setWhitelistEntryActive',
-          () => _db.setWhitelistEntryActive(id, active));
+      final n = await AppLog.trace(
+        Layers.db,
+        'setWhitelistEntryActive',
+        () => _db.setWhitelistEntryActive(id, active),
+      );
       await loadWhitelist();
       AppLog.exit(Layers.state, 'setWhitelistActive', '更新 $n 行');
       return n;
@@ -856,6 +1041,7 @@ class AppState extends ChangeNotifier {
 
   /// 自动学习模式：off / confirm / auto
   String learnMode = WhitelistLearnMode.confirm;
+
   /// 待用户确认的学习建议
   List<DomainWhitelistEntry> pendingWhitelist = [];
 
@@ -883,11 +1069,17 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadPendingWhitelist() async {
     try {
-      pendingWhitelist = await AppLog.trace(Layers.db, 'getPendingWhitelist',
-          () => _db.getPendingWhitelistEntries());
+      pendingWhitelist = await AppLog.trace(
+        Layers.db,
+        'getPendingWhitelist',
+        () => _db.getPendingWhitelistEntries(),
+      );
       notifyListeners();
-      AppLog.exit(Layers.state, 'loadPendingWhitelist',
-          '${pendingWhitelist.length} 条');
+      AppLog.exit(
+        Layers.state,
+        'loadPendingWhitelist',
+        '${pendingWhitelist.length} 条',
+      );
     } catch (e, st) {
       AppLog.fail(Layers.state, 'loadPendingWhitelist', e, st);
     }
@@ -898,8 +1090,11 @@ class AppState extends ChangeNotifier {
     if (e.id == null) return;
     AppLog.enter(Layers.state, 'approveLearnedDomain', e.domainPattern);
     try {
-      await AppLog.trace(Layers.db, 'setWhitelistEntryStatus',
-          () => _db.setWhitelistEntryStatus(e.id!, WhitelistStatus.active));
+      await AppLog.trace(
+        Layers.db,
+        'setWhitelistEntryStatus',
+        () => _db.setWhitelistEntryStatus(e.id!, WhitelistStatus.active),
+      );
       await DomainSecurityService.instance.refreshCache();
       await loadWhitelist();
       await loadPendingWhitelist();
@@ -913,8 +1108,11 @@ class AppState extends ChangeNotifier {
     if (e.id == null) return;
     AppLog.enter(Layers.state, 'rejectLearnedDomain', e.domainPattern);
     try {
-      await AppLog.trace(Layers.db, 'setWhitelistEntryStatus',
-          () => _db.setWhitelistEntryStatus(e.id!, WhitelistStatus.rejected));
+      await AppLog.trace(
+        Layers.db,
+        'setWhitelistEntryStatus',
+        () => _db.setWhitelistEntryStatus(e.id!, WhitelistStatus.rejected),
+      );
       await loadWhitelist();
       await loadPendingWhitelist();
     } catch (err, st) {
@@ -926,8 +1124,9 @@ class AppState extends ChangeNotifier {
   Future<void> learnDomainsFrom(DailyReport report) async {
     AppLog.enter(Layers.state, 'learnDomainsFrom', report.reportDate);
     try {
-      final outcome = await WhitelistLearningService.instance
-          .learnFromReport(report);
+      final outcome = await WhitelistLearningService.instance.learnFromReport(
+        report,
+      );
       AppLog.info(Layers.state, '学习结果：$outcome');
       if (outcome.pending > 0 || outcome.approved > 0) {
         await loadPendingWhitelist();

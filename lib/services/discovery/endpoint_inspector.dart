@@ -5,20 +5,26 @@ import 'package:dio/dio.dart';
 
 import '../../core/log.dart';
 import '../domain_security_service.dart';
+import '../security/secure_http_client.dart';
+import '../security/url_security_policy.dart';
 import 'source_detector.dart';
 
 class EndpointInspector {
-  EndpointInspector({Dio? dio}) : _dio = dio ?? Dio();
+  EndpointInspector({Dio? dio, UrlSecurityPolicy? policy})
+      : _policy = policy ?? const UrlSecurityPolicy(),
+        _dio = dio ?? SecureHttpClient.createDio(policy: policy, timeout: timeout);
 
+  final UrlSecurityPolicy _policy;
   final Dio _dio;
 
   static const maxSampleBytes = 64 * 1024;
   static const timeout = Duration(seconds: 12);
 
-  /// P0 仅做连通性与入口类型识别，不写文章数据库、不启动采集。
-  /// 不使用重定向，避免绕过当前安全校验；真正网络层 SSRF 防护属于 P6。
+  /// 仅做连通性与入口类型识别，不写文章数据库、不启动采集。
+  /// 统一安全策略负责 URL 结构 / DNS / IP / 重定向校验，
+  /// 域名白名单作为独立的来源准入策略叠加。
   Future<EndpointInspection> inspect(String url) async {
-    final uri = SourceDetector.requireSafeUrl(url);
+    final uri = _policy.validateStructure(url);
     if (!await DomainSecurityService.instance.isUrlAllowed(uri.toString())) {
       throw DomainBlockedException(uri.host);
     }

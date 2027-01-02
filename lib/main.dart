@@ -2,10 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'core/log.dart';
+import 'providers/agent_task_state.dart';
 import 'providers/app_state.dart';
+import 'providers/category_state.dart';
 import 'providers/collection_state.dart';
+import 'providers/data_management_state.dart';
+import 'providers/editorial_state.dart';
+import 'providers/event_state.dart';
+import 'providers/observability_state.dart';
 import 'providers/source_state.dart';
 import 'providers/subscription_state.dart';
+import 'providers/subscription_upgrade_state.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'services/notification_service.dart';
@@ -36,6 +43,13 @@ class DailyNewsApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => SourceState()),
         ChangeNotifierProvider(create: (_) => SubscriptionState()),
         ChangeNotifierProvider(create: (_) => CollectionState()),
+        ChangeNotifierProvider(create: (_) => CategoryState()..load()),
+        ChangeNotifierProvider(create: (_) => EditorialState()),
+        ChangeNotifierProvider(create: (_) => AgentTaskState()),
+        ChangeNotifierProvider(create: (_) => EventState()),
+        ChangeNotifierProvider(create: (_) => ObservabilityState()),
+        ChangeNotifierProvider(create: (_) => DataManagementState()),
+        ChangeNotifierProvider(create: (_) => SubscriptionUpgradeState()),
       ],
       child: const _AppShell(),
     );

@@ -408,3 +408,54 @@ CREATE INDEX idx_scheduled_task_runs_retry
   ON scheduled_task_runs(status, next_retry_at);
 CREATE INDEX idx_scheduled_task_runs_subscription
   ON scheduled_task_runs(subscription_id, started_at);
+
+-- =============================================================
+-- v10（P4）：AI 编译模板与编译运行记录
+-- 运行时以 lib/services/db_migrations.dart 中的常量为准；此处供人工对照。
+-- =============================================================
+CREATE TABLE editorial_templates (
+  template_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  output_schema TEXT NOT NULL DEFAULT '',
+  max_output_items INTEGER NOT NULL DEFAULT 15,
+  max_output_tokens INTEGER NOT NULL DEFAULT 2000,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE editorial_runs (
+  run_id TEXT PRIMARY KEY,
+  subscription_id TEXT,
+  template_id TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  cache_key TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('pending','running','completed','failed',
+    'rejected','budget_exceeded','cancelled')),
+  article_fingerprint TEXT NOT NULL DEFAULT '',
+  prompt_version TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  article_count INTEGER NOT NULL DEFAULT 0,
+  output_count INTEGER NOT NULL DEFAULT 0,
+  rejected_count INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  warnings TEXT NOT NULL DEFAULT '[]',
+  item_trace TEXT NOT NULL DEFAULT '[]',
+  report_id INTEGER,
+  report_date TEXT,
+  created_at DATETIME NOT NULL,
+  finished_at DATETIME,
+  FOREIGN KEY (subscription_id) REFERENCES subscription_profiles(subscription_id) ON DELETE SET NULL
+);
+CREATE INDEX idx_editorial_runs_created ON editorial_runs(created_at);
+CREATE INDEX idx_editorial_runs_subscription
+  ON editorial_runs(subscription_id, created_at);
+
+ALTER TABLE daily_reports ADD COLUMN editorial_run_id TEXT;
+ALTER TABLE daily_reports ADD COLUMN subscription_id TEXT;
+ALTER TABLE daily_reports ADD COLUMN template_id TEXT;

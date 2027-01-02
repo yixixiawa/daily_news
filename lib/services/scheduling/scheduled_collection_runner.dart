@@ -34,7 +34,10 @@ class ScheduledCollectionRunner {
   final BudgetRepository _budgets;
   final ContentFetcher? fetcher;
 
-  Future<ScheduleExecutionResult> run(ScheduleExecutionContext context) async {
+  Future<ScheduleExecutionResult> run(
+    ScheduleExecutionContext context, {
+    ContentFetcher? fetcherOverride,
+  }) async {
     final subscription = await _subscriptions.getById(context.subscriptionId);
     if (subscription == null) {
       return const ScheduleExecutionResult(
@@ -67,7 +70,7 @@ class ScheduledCollectionRunner {
     final service = CollectionService(
       sources: SourceRepository(_db),
       articles: _articles,
-      fetcher: fetcher,
+      fetcher: fetcherOverride ?? fetcher,
       policyEngine: CollectionPolicyEngine(_policies),
       budgetManager: manager,
       subscriptionId: context.subscriptionId,

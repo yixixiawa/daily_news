@@ -336,6 +336,23 @@ class BudgetSnapshot {
   final bool mergeDuplicateEvents;
   final BudgetOverflowPolicy overLimitPolicy;
   final DateTime createdAt;
+
+  /// 批次预算快照 JSON 序列化（供 agent_task_batches.budget_snapshot_json 使用）。
+  Map<String, Object?> toJson() => {
+    'budgetId': budgetId,
+    'maxArticlesPerJob': maxArticlesPerJob,
+    'maxArticlesPerDay': maxArticlesPerDay,
+    'maxRequestsPerJob': maxRequestsPerJob,
+    'maxRequestsPerSource': maxRequestsPerSource,
+    'maxDownloadBytesPerJob': maxDownloadBytesPerJob,
+    'maxInputTokens': maxInputTokens,
+    'maxOutputTokens': maxOutputTokens,
+    'maxDailyTokens': maxDailyTokens,
+    'maxDailyAiCalls': maxDailyAiCalls,
+    'dailyCostBudget': dailyCostBudget,
+    'overLimitPolicy': overLimitPolicy.value,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+  };
 }
 
 /// 任务结束时的实际消耗与停止原因

@@ -3,210 +3,307 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
+import '../core/app_style.dart';
 import '../core/log.dart';
 import '../core/responsive.dart';
 import '../models/daily_report.dart';
+import '../models/news_item.dart';
 import '../providers/app_state.dart';
 import '../services/preferences_service.dart';
-import '../widgets/news_item_card.dart';
-import '../widgets/quick_settings_sheet.dart';
+import '../widgets/home/hero_banner.dart';
+import '../widgets/home/home_app_bar.dart';
+import '../widgets/home/home_bottom_bar.dart';
+import '../widgets/home/latest_news_tile.dart';
+import '../widgets/home/subscription_strip.dart';
 import '../widgets/report_card.dart';
-import 'ai_chat_screen.dart';
-import 'history_screen.dart';
-import 'settings_screen.dart';
-import 'weekly_report_screen.dart';
+import 'home_tabs.dart';
 
-/// 日报主界面（Material 3 设计）
-class HomeScreen extends StatelessWidget {
+/// 日报主界面（对齐新版 UI 设计稿：纯色 Hero + 我的订阅 + 最新资讯 + 底部 4 Tab）
+///
+/// 保留全部既有能力：精简/详细切换、缓存/离线横幅、加载骨架、Markdown 正文、
+/// 来源列表，以及原 AppBar 中的 AI 对话、任务中心、分类/事件、诊断、数据管理等入口。
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.onResetOnboarding});
 
   /// 由根路由注入，透传给设置页
   final VoidCallback? onResetOnboarding;
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tabIndex = 0;
+  String _searchQuery = '';
+  String _sortMode = 'time'; // time / category
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: _tabIndex == 0
+          ? HomeAppBar(
+              onSearchChanged: (q) => setState(() => _searchQuery = q),
+              onAvatarTap: () => setState(() => _tabIndex = 3),
+              onResetOnboarding: widget.onResetOnboarding,
+            )
+          : AppBar(
+              title: Text(
+                const ['首页', '订阅', '发现', '我的'][_tabIndex],
+                style: theme.textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
+      // 按需只构建当前 Tab：避免启动时提前挂载其他 Tab 触发多余的
+      // Provider 依赖与数据库查询（首页测试可只注入 AppState）。
+      body: switch (_tabIndex) {
+        0 => _HomeFeed(
+            searchQuery: _searchQuery,
+            sortMode: _sortMode,
+            onSortChanged: (v) => setState(() => _sortMode = v),
+          ),
+        1 => const SubscriptionTabView(),
+        2 => const DiscoverTabView(),
+        _ => const ProfileTabView(),
+      },
+      bottomNavigationBar: HomeBottomBar(
+        selectedIndex: _tabIndex,
+        onSelected: (i) => setState(() => _tabIndex = i),
+      ),
+    );
+  }
+}
+
+/// 首页 Tab 内容：Banner → 我的订阅 → 最新资讯 → 今日日报完整内容
+class _HomeFeed extends StatelessWidget {
+  const _HomeFeed({
+    required this.searchQuery,
+    required this.sortMode,
+    required this.onSortChanged,
+  });
+
+  final String searchQuery;
+  final String sortMode;
+  final ValueChanged<String> onSortChanged;
+
+  List<NewsItem> _filterAndSort(List<NewsItem> items) {
+    final q = searchQuery.trim().toLowerCase();
+    final result = q.isEmpty
+        ? List<NewsItem>.from(items)
+        : items
+            .where((i) =>
+                '${i.title} ${i.summary} ${i.category}'.toLowerCase().contains(q))
+            .toList();
+    if (sortMode == 'category') {
+      result.sort((a, b) {
+        final c = a.category.compareTo(b.category);
+        return c != 0 ? c : a.index.compareTo(b.index);
+      });
+    } else {
+      result.sort((a, b) => a.index.compareTo(b.index));
+    }
+    return result;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final theme = Theme.of(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('☀️ 早报',
-            style: theme.textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.bold)),
-        centerTitle: false,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.tune),
-            tooltip: '快速设置',
-            onPressed: () => showQuickSettingsSheet(context),
-          ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert),
-            onSelected: (v) {
-              if (v == 'chat') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        AiChatScreen(report: state.todayReport),
-                  ),
-                );
-              } else if (v == 'weekly') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const WeeklyReportScreen()),
-                );
-              } else if (v == 'regenerate') {
-                AppLog.enter(Layers.ui, 'Home·重新生成日报');
-                state.generateTodayReport(forceRefresh: true);
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'chat', child: Text('AI 对话')),
-              PopupMenuItem(value: 'weekly', child: Text('本周周报')),
-              PopupMenuItem(value: 'regenerate', child: Text('重新生成日报')),
-            ],
-          ),
-          IconButton(
-            icon: const Icon(Icons.history),
-            tooltip: '历史日报',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const HistoryScreen()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: '设置',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) =>
-                    SettingsScreen(onResetOnboarding: onResetOnboarding),
-              ),
-            ),
-          ),
-        ],
-      ),
-      body: _buildBody(context, state, theme),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: state.isLoadingReport
-            ? null
-            : () {
-                AppLog.enter(Layers.ui, 'Home·生成日报');
-                state.generateTodayReport();
-              },
-        icon: state.isLoadingReport
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.refresh),
-        label: Text(state.isLoadingReport ? '生成中…' : '生成日报'),
-      ),
-    );
-  }
-
-  Widget _buildBody(
-      BuildContext context, AppState state, ThemeData theme) {
-    // 异步状态分离：加载中 / 错误 / 空态 / 内容
     if (state.isLoadingReport) {
       return _LoadingView(state: state, theme: theme);
     }
 
+    final headerAndBanner = <Widget>[
+      const HeroBanner(),
+      SubscriptionStrip(
+        keywords: state.keywords,
+        items: state.todayItems,
+      ),
+    ];
+
     if (state.todayReport == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (state.isPreloading) _PreloadingBanner(),
-            Icon(Icons.wb_twilight, size: 64,
-                color: theme.colorScheme.outline),
-            const SizedBox(height: 16),
-            const Text('今天还没有日报'),
-            const SizedBox(height: 8),
-            Text('点击下方按钮，基于你的 ${state.keywords.length} 个关键词生成',
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-          ],
-        ),
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          ...headerAndBanner,
+          if (state.isPreloading) const _PreloadingBanner(),
+          const SizedBox(height: 32),
+          Icon(
+            Icons.wb_twilight,
+            size: 56,
+            color: theme.colorScheme.outline,
+          ),
+          const SizedBox(height: 16),
+          const Center(child: Text('今天还没有日报')),
+          const SizedBox(height: 8),
+          Center(
+            child: Text(
+              '点击下方按钮，基于你的 ${state.keywords.length} 个关键词生成',
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Center(
+            child: FilledButton.icon(
+              onPressed: () {
+                AppLog.enter(Layers.ui, 'Home·生成日报');
+                state.generateTodayReport();
+              },
+              icon: const Icon(Icons.auto_awesome),
+              label: const Text('生成今日日报'),
+            ),
+          ),
+        ],
       );
     }
 
     final report = state.todayReport!;
     final brief = ReportDetailLevel.isBrief(state.detailLevel);
-    final items = state.todayItems;
+    final visibleItems = _filterAndSort(state.todayItems);
+
+    final leftChildren = <Widget>[
+      ...headerAndBanner,
+      if (state.offlineMode) _OfflineBanner(error: state.reportError),
+      if (state.todayFromCache) const _CacheBadge(),
+      _NewsSectionHeader(
+        sortMode: sortMode,
+        onSortChanged: onSortChanged,
+      ),
+      if (visibleItems.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppStyle.pagePadding,
+            vertical: 20,
+          ),
+          child: Text(
+            searchQuery.isNotEmpty ? '没有匹配的新闻条目' : '今日暂无结构化条目',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        )
+      else
+        for (final item in visibleItems)
+          LatestNewsTile(item: item, report: report, brief: brief),
+      const SizedBox(height: 8),
+      const SectionHeader(title: '今日日报'),
+      ReportCard(report: report, showRating: true),
+      _DetailLevelSwitch(brief: brief, itemCount: state.todayItems.length),
+      // 详细模式下的 Markdown 正文与来源
+      if (state.todayItems.isEmpty) _ReportContent(report: report),
+    ];
 
     // 竖屏（窄）：单栏滚动，整篇内容顺序排列
-    // 横屏 / 桌面（宽 ≥ 720）：左栏卡片列表，右栏显示完整 Markdown 正文 + 来源
+    // 平板横屏 / 折叠屏展开（宽 ≥ 720）：左栏资讯列表，右栏完整正文与来源。
+    // 两栏各自滚动；不能在最外层套 IntrinsicHeight —— 可滚动视口不支持
+    // intrinsic 尺寸，Flutter 会在布局阶段直接抛异常。
     return RefreshIndicator(
       onRefresh: state.generateTodayReport,
       child: LayoutBuilder(builder: (context, constraints) {
         final isWide = constraints.maxWidth >= Responsive.wideBreakpoint;
 
-        // 左栏：日报头部 + 详略切换 + 新闻卡片列表
         final leftColumn = ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 96, top: 8),
-          shrinkWrap: isWide,
+          padding: const EdgeInsets.only(bottom: 96, top: 4),
           children: [
-            if (state.offlineMode)
-              _OfflineBanner(error: state.reportError),
-            if (state.todayFromCache) const _CacheBadge(),
-            ReportCard(report: report, showRating: true),
-            _DetailLevelSwitch(brief: brief, itemCount: items.length),
-            if (items.isEmpty)
-              _ReportContent(report: report)
-            else
-              for (final item in items)
-                NewsItemCard(
-                  item: item,
-                  report: report,
-                  brief: brief,
-                ),
-            // 窄屏下：卡片后接正文
-            if (!isWide && !brief && items.isNotEmpty)
-              _ReportContent(report: report),
+            ...leftChildren,
+            if (!isWide) _ReportContent(report: report),
             if (!isWide) _SourcesSection(report: report),
           ],
         );
 
-        // 宽屏双栏：左列表 / 右正文
         if (isWide) {
-          return ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      flex: 5,
-                      child: leftColumn,
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 5, child: leftColumn),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 4,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: Column(
+                      children: [
+                        _ReportContent(report: report),
+                        _SourcesSection(report: report),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 4,
-                      child: SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            _ReportContent(report: report),
-                            _SourcesSection(report: report),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           );
         }
 
         return leftColumn;
       }),
+    );
+  }
+}
+
+/// 「最新资讯」标题行 + 排序切换
+class _NewsSectionHeader extends StatelessWidget {
+  const _NewsSectionHeader({
+    required this.sortMode,
+    required this.onSortChanged,
+  });
+
+  final String sortMode;
+  final ValueChanged<String> onSortChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppStyle.pagePadding,
+        14,
+        AppStyle.pagePadding,
+        6,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: AppStyle.brand,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '最新资讯',
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const Spacer(),
+          PopupMenuButton<String>(
+            initialValue: sortMode,
+            padding: EdgeInsets.zero,
+            onSelected: onSortChanged,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'time', child: Text('按时间序')),
+              PopupMenuItem(value: 'category', child: Text('按分类')),
+            ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  sortMode == 'time' ? '按时间序' : '按分类',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const Icon(Icons.keyboard_arrow_down, size: 16),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
